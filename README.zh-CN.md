@@ -18,6 +18,8 @@ ChatPDF 主要为个人使用而开发，并按当前状态分享。由于 Zoter
 
 文库搜索、标注、笔记以及有权限控制和撤销记录的批量编辑保持可用。详见 [Agent 能力](docs/agent-capabilities.md)。
 
+对于独立 PDF，可以直接说“给选中的 PDF 补全父条目，库里已有的优先关联，版本不确定的单独列出”。可以提供 DOI、论文链接、arXiv 编号、ISBN、PMID 或 ADS Bibcode，也可以让插件在本机提取首页标识符。插件调用 Zotero 查询题录，默认在写入前集中展示预览。原文件和批注留在原附件上。详见[使用与隐私说明](docs/shared-tools.md#standalone-pdf-parents)。
+
 ## 主要功能
 
 - 不离开 Zotero，即可与一篇或多篇 PDF 对话。

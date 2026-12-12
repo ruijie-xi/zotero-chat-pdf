@@ -18,6 +18,8 @@ The agent searches local PDF text to locate evidence, then reads page Markdown. 
 
 The chat window's library permission menu enables batch collection, subcollection, tag and bibliographic note changes, including deletion of empty collections. Moving all contents out and deleting the empty shell can share one batch; Undo restores the collection and memberships. Batch review is the default; reviews and completed receipts group readable changes with Undo. Child and standalone notes can be searched and read without PDF conversion. Source chips show direct PDF reading and provide a right-click/More menu to open or remove a source. The agent chooses tools and their order while the harness enforces scope, transactions and conflict detection. Stable system instructions/tool schemas and immutable provider history support context prefix reuse. See [Agent capabilities](docs/agent-capabilities.md).
 
+For standalone PDFs, try “Create parents for these PDFs. Reuse matching records and flag uncertain versions.” Supply a DOI, article link, arXiv ID, ISBN, PMID or ADS bibcode, or let ChatPDF check page 1 locally. Zotero looks up the metadata. Review the proposed titles and identifiers together before saving. The original files and annotations stay in place. [Details and privacy](docs/shared-tools.md#standalone-pdf-parents).
+
 ## Features
 
 - Chat with one or more Zotero PDFs without leaving Zotero.

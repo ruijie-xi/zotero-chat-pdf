@@ -2,6 +2,7 @@ import { h } from "../utils/dom";
 import { uiText } from "../utils/ui-text";
 import { applyLibraryChanges, listLibraryChanges, type LibraryChangeSet } from "./library-changes";
 import { renderLibraryPreview } from "./library-change-preview";
+import { refreshPanelParents } from "./source-chips";
 import type { ToolCallRecord } from "./chat-session";
 
 /** Create a collapsible tool call block for display in the assistant bubble. */
@@ -54,6 +55,7 @@ export function createToolBlock(doc: Document, toolHistory: ToolCallRecord[], to
               const plan = (await listLibraryChanges()).find(record => record.id === receipt.change_id);
               if (!plan) throw new Error("Change receipt unavailable.");
               await applyLibraryChanges(plan, { mode: "ask", items: [], collections: [] }, async () => true, undefined, true);
+              if (plan.changes.some(change => change.after?.data.pdfParent)) refreshPanelParents(plan);
               undo.textContent = uiText("Undone", "已撤销");
             } catch (error: any) { undo.disabled = false; undo.title = error.message; undo.textContent = uiText("Undo conflict — inspect details", "撤销冲突，请查看详情"); }
           });

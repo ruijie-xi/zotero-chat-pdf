@@ -27,6 +27,17 @@ beforeEach(() => {
 });
 
 describe("explicit collection metadata detail", () => {
+  it("finds just standalone PDFs for parent lookup without changing the session", async () => {
+    const pdf = { ...items[0], key: "PDF00001", isRegularItem: () => false, isPDFAttachment: () => true };
+    items.push(pdf, { ...pdf, key: "PDF00002", parentItem: items[0] }, { ...pdf, key: "PDF00003", deleted: true });
+    const ctx = context();
+    const output = await executeTool("list_collection_items", { collection_key: "COL00001", library_id: 1, standalone_pdfs_only: true }, ctx);
+    expect(output).toContain("pdf_key: PDF00001");
+    expect(output).toContain("standalone_pdf: yes");
+    expect(output).not.toMatch(/PDF00002|PDF00003|ITEM0001/);
+    expect(ctx.session.getSources()).toEqual([]);
+  });
+
   it("returns every item in brief mode and makes omitted abstracts discoverable", async () => {
     const output = await executeTool("list_collection_items", { collection_key: "COL00001", library_id: 1 }, context());
     expect(output).toContain("44 total");

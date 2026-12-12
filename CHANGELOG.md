@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.4
+
+- Resolve standalone PDFs by DOI, ISBN, PMID, arXiv ID, ADS bibcode or article link with Zotero's native lookup. Check the first page and same-library matches before creating a parent or attaching the existing PDF to a matching record.
+- Preview and undo PDF parent changes from native chat and MCP, including batches. Keep the original file, annotations and collection memberships. Reconnect MCP clients to discover `resolve_pdf_parent`.
+
 ## 0.10.3
 
 - Update Zotero Plugin Toolkit to 6.0.0 so ChatPDF no longer registers the global plugin installation and debugging links. Restart Zotero after updating to clear handlers loaded by the previous version.

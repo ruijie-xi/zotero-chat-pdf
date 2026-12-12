@@ -4,7 +4,7 @@ The agent can read and summarize extracted PDF text, metadata, notes and annotat
 
 ## Shared native and MCP tools
 
-The native agent and companion Zotero MCP expose the same 25 tool definitions and execute them inside Zotero. Every tool has an individual switch in preferences, enabled by default. The switches apply at discovery and dispatch, including stale external calls. Enabled tools do not override library edit permissions, source scope or network validation. Each MCP session has its own sources and stored tool results; the MCP server adds no document or library implementation. See [Shared tools](shared-tools.md) for the inventory and transport contract.
+The native agent and companion Zotero MCP expose the same tool definitions and execute them inside Zotero. Every tool has an individual switch in preferences, enabled by default. The switches apply at discovery and dispatch, including stale external calls. Enabled tools do not override library edit permissions, source scope or network validation. Each MCP session has its own sources and stored tool results; the MCP server adds no document or library implementation. See [Shared tools](shared-tools.md) for the inventory and transport contract.
 
 ## Installed plugin source
 
@@ -78,6 +78,7 @@ Install the current `.scaffold/build/chat-pdf.xpi` and open a new chat. PDFs are
 
 - "Find papers in my library mentioning Hamiltonian systems, including PDFs not yet added to this chat. Show the inspected coverage and the most relevant passages."
 - "Read page 2 of this PDF, inspect its formula visually, and cite that page."
+- "Create parents for the standalone PDFs in this collection. Reuse matching records and report uncertain versions separately."
 - "Create a child collection under this collection, move these selected items from A to B while preserving other memberships, and add the tag `to-read`."
 - "Write a note on this paper with the passages we inspected and page links."
 - "Search my notes for Hamiltonian systems, including standalone notes, then read the relevant notes with their citation links."

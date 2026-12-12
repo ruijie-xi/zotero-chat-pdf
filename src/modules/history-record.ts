@@ -40,7 +40,7 @@ export function historyCalls(saved: SavedSession) {
 }
 
 const readTools = new Set(["read_pdf_page", "read_pdf_text", "inspect_pdf_page", "read_image", "read_zotero_notes"]);
-const accessTools = new Set(["get_zotero_item", "locate_pdf_content", "get_document_status", "list_images"]);
+const accessTools = new Set(["resolve_pdf_parent", "get_zotero_item", "locate_pdf_content", "get_document_status", "list_images"]);
 
 /** Project only visible conversation text. Never index reasoning or copied tool bodies. */
 export function projectHistory(saved: SavedSession): HistoryDocument {
@@ -78,7 +78,7 @@ export function projectHistory(saved: SavedSession): HistoryDocument {
       } catch { /* Legacy text receipts still document the call. */ }
     }
     const args = call.args || {};
-    const key = String(args.key || args.item_key || args.source_key || "");
+    const key = String(args.source_id || args.key || args.item_key || args.source_key || "");
     if (!key) continue;
     const requested = parseSourceId(key, typeof args.library_id === "number" ? args.library_id : undefined);
     const known = [...sources, ...saved.messages.flatMap(m => m.sources || [])].filter(s => {

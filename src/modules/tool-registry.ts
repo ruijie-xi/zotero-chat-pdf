@@ -35,7 +35,8 @@ const TOOL_METADATA: Record<string, ToolMetadata> = {
   inspect_pdf_page: { readOnly: true, mutatesSession: false, network: false, costly: false, requiresImageInput: true },
   read_zotero_notes: { readOnly: true, mutatesSession: false, network: false, costly: false },
   search_zotero_notes: { readOnly: true, mutatesSession: false, network: false, costly: false },
-  change_zotero_library: { readOnly: false, mutatesSession: false, network: false, costly: false },
+  resolve_pdf_parent: { readOnly: true, mutatesSession: false, network: true, costly: false },
+  change_zotero_library: { readOnly: false, mutatesSession: true, network: false, costly: false },
   read_tool_result: { readOnly: true, mutatesSession: false, network: false, costly: false },
   list_images: { readOnly: true, mutatesSession: false, network: false, costly: false },
   read_image: { readOnly: true, mutatesSession: false, network: false, costly: false, requiresImageInput: true },
@@ -93,13 +94,16 @@ export const RESEARCH_TOOLS: Tool[] = [
     query: text, library_id: integer, collection_key: text, recursive: { type: "boolean", default: false }, item_key: text, tag: text,
     cursor: text, page_size: { ...integer, default: 20 }, notes_per_call: { ...integer, default: 100 }, snippet_chars: { ...integer, default: 240 },
   }, ["query"]),
-  definition("change_zotero_library", "Plan, apply, list or undo reversible collection/tag/note changes. No arbitrary code, file moves, item deletion or cross-library moves. Changes use exact library-qualified keys; approval and edit scope are enforced by the harness. Use apply directly for an authorized batch: review mode shows the concrete preview before any writes, so a separate preview call is optional. Batch related changes together. Collection move removes only from_collection_key and preserves other memberships. delete_empty_collection deletes only collections with no items or child collections (including trash); moving all contents out and deleting the empty shell can share one batch. Undo restores the original collection key, name and parent. Collection changes reload the local tree after commit; do not move collections out/back merely to refresh the view. New notes require a bibliographic parent; update_note requires expected_revision from read_zotero_notes. Use operation_id to reuse a receipt across calls; change_id from preview/applied results can be applied or undone directly.", {
+  definition("resolve_pdf_parent", "Look up a standalone session PDF without saving. Reads local page 1. Supply a DOI, ISBN, PMID, arXiv ID, ADS bibcode or public article URL, or omit identifier to detect it. Uses Zotero translators, checks same-library duplicates and returns an exact action for change_zotero_library. If uncertain, check the title, authors and version before proceeding. For missing IDs use web_search with the title.", {
+    source_id: { ...text, description: "Exact libraryID:attachmentKey from list_sources" }, identifier: text,
+  }, ["source_id"]),
+  definition("change_zotero_library", "Plan, apply, list or undo reversible collection/tag/note or PDF parent changes. For standalone PDFs use exact actions returned by resolve_pdf_parent (including candidate_id), in a separate PDF batch. No arbitrary code, file moves, arbitrary item deletion or cross-library moves. Changes use exact library-qualified keys; approval and edit scope are enforced by the harness. Use apply directly for an authorized batch: review mode shows the concrete preview before any writes, so a separate preview call is optional. Batch related changes together. Collection move removes only from_collection_key and preserves other memberships. delete_empty_collection deletes only collections with no items or child collections (including trash); moving all contents out and deleting the empty shell can share one batch. Undo restores the original collection key, name and parent. Collection changes reload the local tree after commit; do not move collections out/back merely to refresh the view. New notes require a bibliographic parent; update_note requires expected_revision from read_zotero_notes. Use operation_id to reuse a receipt across calls; change_id from preview/applied results can be applied or undone directly.", {
     mode: { type: "string", enum: ["preview", "apply", "list", "undo"], default: "apply" }, operation_id: text, change_id: text,
     actions: { type: "array", items: { type: "object", additionalProperties: false, properties: {
-      action: { type: "string", enum: ["add_to_collection", "remove_from_collection", "move_to_collection", "add_tags", "remove_tags", "rename_tag", "create_collection", "update_collection", "delete_empty_collection", "create_note", "update_note"] },
+      action: { type: "string", enum: ["add_to_collection", "remove_from_collection", "move_to_collection", "add_tags", "remove_tags", "rename_tag", "create_collection", "update_collection", "delete_empty_collection", "create_note", "update_note", "create_pdf_parent", "attach_pdf_to_parent"] },
       library_id: integer, item_keys: { type: "array", items: text }, collection_key: text, from_collection_key: text,
       parent_collection_key: { type: ["string", "null"] }, name: text, tags: { type: "array", items: text }, tag: text, new_tag: text,
-      note_key: text, parent_item_key: text, markdown: text, expected_revision: text,
+      note_key: text, parent_item_key: text, markdown: text, expected_revision: text, attachment_key: text, candidate_id: text,
     }, required: ["action", "library_id"] } },
   }),
 ];
@@ -246,6 +250,7 @@ export function getAllToolDefinitions(): Tool[] {
             detail: { type: "string", enum: ["brief", "full"], default: "brief", description: "brief omits abstract bodies and reports their availability; full includes complete abstracts without truncation." },
             max_results: { type: "integer", description: "Optional cap on the number of items. Omit to return all matching items." },
             has_pdf: { type: "boolean", description: "If true, only return items with PDFs; if false, only without PDFs" },
+            standalone_pdfs_only: { type: "boolean", description: "Only PDFs without a parent. Add these exact attachment keys to the session before resolve_pdf_parent." },
           },
           required: ["collection_key"],
         },

@@ -5,6 +5,20 @@ import { getPanelState } from "./panel-state";
 import { openPdfForSourceKey } from "./zotero-items";
 import { createSourceChip, SourceChipView } from "./source-chip-ui";
 import { uiText } from "../utils/ui-text";
+import type { LibraryChangeSet } from "./library-changes";
+import { refreshParentSources } from "./pdf-parent-changes";
+
+export function refreshPanelParents(plan: LibraryChangeSet): void {
+  for (const win of Zotero.getMainWindows()) {
+    try {
+      const root = win.document.querySelector<HTMLElement>("#chatpdf-root");
+      if (root && refreshParentSources(getPanelState(root).session, plan)) {
+        refreshSourceChips(root);
+        saveCurrentSession(root);
+      }
+    } catch (error) { Zotero.debug("[ChatPDF] PDF parent display refresh failed: " + String(error)); }
+  }
+}
 
 function saveCurrentSession(root: HTMLElement): void {
   const { session } = getPanelState(root);

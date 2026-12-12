@@ -180,7 +180,7 @@ async function executeListSources(context: ToolExecutionContext): Promise<string
   const sources = context.session.getSources().filter(source => context.turnScope.has(source.id));
   if (!sources.length) return "No sources in this turn. Add relevant PDFs or images with add_zotero_item_to_session.";
   return JSON.stringify({ sources: sources.map(source => ({
-    source_id: source.id, title: source.title, kind: source.kind || "pdf",
+    source_id: source.id, title: source.title, parent_key: source.parentKey || null, kind: source.kind || "pdf",
     status: source.status, read_with: source.kind === "image" ? "read_image" : "read_pdf_page",
   })), note: "PDF text supports search and text-based reading. Inspect original page images for visual details when available." });
 }
@@ -207,6 +207,7 @@ function formatZoteroItemSummary(item: ZoteroItemSummary, session?: ChatSession,
   lines.push(`   key: ${item.key}`);
   if (item.libraryID !== undefined) lines.push(`   libraryID: ${item.libraryID}`);
   if (item.pdfKey) lines.push(`   pdf_key: ${item.pdfKey}`);
+  if (item.pdfKey === item.key && !item.parentKey) lines.push("   standalone_pdf: yes");
   if (item.itemType) lines.push(`   type: ${item.itemType}`);
   if (item.year) lines.push(`   year: ${item.year}`);
   lines.push(`   creators: ${formatCreators(item.creators)}`);
@@ -447,6 +448,7 @@ async function executeListCollectionItems(args: Record<string, unknown>, session
   const allItems = rawItems
     .map((itemOrID) => typeof itemOrID === "number" ? Zotero.Items.get(itemOrID) : itemOrID)
     .filter((item): item is Zotero.Item => !!item && (item.isRegularItem?.() || (item.isPDFAttachment?.() && !item.parentItem)))
+    .filter(item => !args.standalone_pdfs_only || (item.isPDFAttachment?.() && !item.parentItem && !item.deleted))
     .map(summarizeZoteroItem)
     .filter((item) => hasPdf === undefined || item.hasPdf === hasPdf);
   const items = limitResults(allItems, maxResults);

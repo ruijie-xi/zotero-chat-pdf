@@ -1,6 +1,6 @@
 # Shared native and MCP tool channel
 
-Decision: 2026-10-20; inventory updated 2026-10-24. Zotero owns all tool definitions and execution. Native ChatPDF chat and the companion Zotero MCP use the same names, descriptions, JSON schemas and executor. Each tool is individually enabled or disabled in preferences; all registered tools are enabled by default.
+Decision: 2026-10-20; inventory updated 2026-12-12. Zotero owns all tool definitions and execution. Native ChatPDF chat and the companion Zotero MCP use the same names, descriptions, JSON schemas and executor. Each tool is individually enabled or disabled in preferences; all registered tools are enabled by default.
 
 ```mermaid
 flowchart LR
@@ -31,7 +31,7 @@ Native chat calls the executor in-process. External MCP reaches that same execut
 | Document sources and images | `list_sources`, `add_zotero_item_to_session`, `list_images`, `read_image` |
 | PDF retrieval, location, Markdown and original-image review | `search_pdf_text`, `locate_pdf_content`, `get_document_status`, `read_pdf_text`, `read_pdf_page`, `inspect_pdf_page` |
 | Zotero metadata, annotations and selection | `search_zotero_library`, `search_zotero_annotations`, `get_zotero_item`, `get_current_zotero_selection`, `list_zotero_collections`, `list_collection_items` |
-| Notes and scoped changes | `read_zotero_notes`, `search_zotero_notes`, `change_zotero_library` |
+| Notes, PDF parent lookup and scoped changes | `read_zotero_notes`, `search_zotero_notes`, `resolve_pdf_parent`, `change_zotero_library` |
 | Public web | `web_search`, `web_fetch` |
 | Installed source inspection | `list_plugin_source`, `read_plugin_source`, `search_plugin_source` |
 | Saved chat history | `search_chat_history`, `read_chat_session`, `list_item_chats` |
@@ -41,6 +41,16 @@ Native chat calls the executor in-process. External MCP reaches that same execut
 Web search uses Brave when a key is configured and otherwise the existing DuckDuckGo fallback. No new search credential is required by the shared channel. Public network access still uses `SafeWebClient`.
 
 `locate_pdf_content` reuses page-mapped local text to find candidate pages, then caches their text geometry. Both channels return the same matches, crop regions and citations. It does not perform semantic search, OCR or image/model requests. See [Content location and region citations](pdf-content-location.md) for matching behavior, precision and host compatibility.
+
+## Standalone PDF parents
+
+1. Discover standalone attachments with `get_current_zotero_selection` or `list_collection_items` with `standalone_pdfs_only=true`. Add each relevant PDF to the session and use the exact `libraryID:attachmentKey` from `list_sources`.
+2. Call `resolve_pdf_parent` with `source_id` and an optional `identifier`. The resolver reads the local first page for verification. With no input it looks for a unique paper identifier. For missing or ambiguous identifiers, check the first page and use a title and author search if appropriate. Verify the publication version before retrying. No matches or ambiguous matches produce no writable candidate.
+3. Check the returned metadata. Pass the exact returned `action` objects together in the `actions` array of `change_zotero_library`. A candidate belongs to the live session and its specific source. Use a separate batch for unrelated edits. Resolve multiple versions of the same work separately.
+4. `create_pdf_parent` creates a regular item. `attach_pdf_to_parent` reuses a unique same-library match. Neither action replaces an existing parent. Review mode shows the batch before a single database transaction. Missing title or identifier evidence requires a trusted review even with automatic permissions. In selected mode include both the PDF and any existing destination. In collection mode all PDF memberships must be in scope and an existing destination must also be in scope.
+5. Undo restores the attachment's original collection memberships and any pre-existing parent's memberships. Only new, unchanged parents are moved to the trash after detaching the PDF and rechecking for child items. Changed files, additional children, or edits to the parent can block undo. Check the receipt before retrying a failed operation.
+
+The resolver uses local PDF.js text and sends identifiers to Zotero search translators for missing records. It does not send PDF pages to the Zotero recognition service or to a transcription model. Public publisher pages without an embedded identifier in the URL require the enabled `web_fetch` switch and pass through the safe web client. A separate web search sends the search query to the configured search provider. Reconnect MCP clients to refresh their tool catalogs.
 
 ## Protocol
 

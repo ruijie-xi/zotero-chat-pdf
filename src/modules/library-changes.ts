@@ -5,17 +5,19 @@ import { renderMarkdown } from "./markdown-renderer";
 import { throwIfAborted } from "../utils/abort";
 import { contextFingerprint } from "./agent-context";
 import { isToolEnabled } from "./tool-settings";
+import { allowedParentChange, binding, checkPdfParents, pdfState, writePdfParent } from "./pdf-parent-changes";
 
 export type LibraryEditMode = "ask" | "readonly" | "selected" | "collection" | "library";
 export interface LibraryAccess { mode: LibraryEditMode; libraryID?: number; items: string[]; collections: string[]; }
 export interface LibraryAction {
-  action: "add_to_collection" | "remove_from_collection" | "move_to_collection" | "add_tags" | "remove_tags" | "rename_tag" | "create_collection" | "update_collection" | "delete_empty_collection" | "create_note" | "update_note";
+  action: "add_to_collection" | "remove_from_collection" | "move_to_collection" | "add_tags" | "remove_tags" | "rename_tag" | "create_collection" | "update_collection" | "delete_empty_collection" | "create_note" | "update_note" | "create_pdf_parent" | "attach_pdf_to_parent";
+  attachment_key?: string; candidate_id?: string;
   library_id: number; item_keys?: string[]; collection_key?: string; from_collection_key?: string;
   parent_collection_key?: string | null; name?: string; tags?: string[]; tag?: string; new_tag?: string;
   note_key?: string; parent_item_key?: string; markdown?: string;
 }
-interface Snapshot { kind: "item" | "collection"; libraryID: number; key: string; title: string; data: Record<string, any>; }
-interface Change { before: Snapshot | null; after: Snapshot | null; }
+export interface Snapshot { kind: "item" | "collection"; libraryID: number; key: string; title: string; data: Record<string, any>; }
+export interface Change { before: Snapshot | null; after: Snapshot | null; }
 export interface LibraryChangeSet { id: string; actionHash?: string; status: "preview" | "prepared" | "applied" | "undone" | "failed"; changes: Change[]; }
 const journalPath = () => PathUtils.join(getCacheDir(), "library-changes.json");
 const identity = (obj: { libraryID: number; key: string }) => `${obj.libraryID}:${obj.key}`;
@@ -41,16 +43,18 @@ function snapshot(kind: Snapshot["kind"], obj: any): Snapshot {
 function current(change: Change): Snapshot | null {
   const target = targetOf(change);
   const obj = object(target.kind, target.libraryID, target.key);
+  if (obj && binding(change)) return pdfState(obj, binding(change)!);
   return obj && !obj.deleted ? snapshot(target.kind, obj) : null;
 }
 function sameState(a: Snapshot | null, b: Snapshot | null): boolean {
   return a === null || b === null ? a === b : same(a.data, b.data);
 }
-function inScope(change: Change, access: LibraryAccess): boolean {
+function inScope(change: Change, access: LibraryAccess, undo: boolean): boolean {
   const target = targetOf(change);
   if (access.mode === "ask") return true; // Actual approval is required by the executor, not supplied by the model.
   if (access.mode === "readonly" || access.libraryID !== target.libraryID) return false;
   if (access.mode === "library") return true;
+  if (binding(change)) return allowedParentChange(change, access, undo);
   if (target.kind === "collection") {
     return access.mode === "collection" && (access.collections.includes(target.key) || (!change.before && access.collections.includes(target.data.parentKey)))
       && (change.before?.data.parentKey === target.data.parentKey || !target.data.parentKey || access.collections.includes(target.data.parentKey));
@@ -213,7 +217,9 @@ async function journal(): Promise<LibraryChangeSet[]> {
 }
 export async function listLibraryChanges(): Promise<LibraryChangeSet[]> { return journal(); }
 export function summarizeLibraryChange(plan: LibraryChangeSet): Record<string, unknown> {
-  const fields = (data: Record<string, any> | undefined) => !data ? null : typeof data.note === "string"
+  const fields = (data: Record<string, any> | undefined) => !data ? null : data.pdfParent
+    ? { parentKey: data.parentKey, memberships: data.memberships, pdfParent: parentSummary(data.pdfParent) }
+    : typeof data.note === "string"
     ? { parentKey: data.parentKey, note_chars: data.note.length, revision: contextFingerprint(data.note) } : data;
   return { change_id: plan.id, status: plan.status, changes: plan.changes.map(change => {
     const target = targetOf(change);
@@ -222,7 +228,14 @@ export function summarizeLibraryChange(plan: LibraryChangeSet): Record<string, u
   }) };
 }
 
+function parentSummary(spec: import("./pdf-parent-changes").Binding) {
+  const { sessionID: _session, fileRevision: _stamp, metadata, ...details } = spec;
+  const { title, itemType, creators, date, DOI, publicationTitle, url } = metadata;
+  return { ...details, metadata: { title, itemType, creators, date, DOI, publicationTitle, url } };
+}
+
 async function writeSnapshot(target: Snapshot | null, original: Snapshot): Promise<void> {
+  if (target?.data.pdfParent) return writePdfParent(target);
   let obj = object(original.kind, original.libraryID, original.key);
   if (!target) {
     if (original.kind === "collection") {
@@ -287,19 +300,25 @@ async function refreshCollectionTrees(): Promise<void> {
 
 /** All authorization comes from the UI/captured access; tool arguments cannot grant permission. */
 export async function applyLibraryChanges(plan: LibraryChangeSet, access: LibraryAccess,
-  approve?: (plan: LibraryChangeSet, undo?: boolean) => Promise<boolean>, signal?: AbortSignal, undo = false): Promise<LibraryChangeSet> {
+  approve?: (plan: LibraryChangeSet, undo?: boolean) => Promise<boolean>, signal?: AbortSignal, undo = false,
+  checkSources?: () => void): Promise<LibraryChangeSet> {
   throwIfAborted(signal);
   if (!plan.changes.length) return { ...plan, status: undo ? "undone" : "applied" };
   const previous = (await journal()).find(record => record.id === plan.id);
   if (!undo && previous?.status === "applied" || undo && previous?.status === "undone") return previous!;
   if (getPref("agentLibraryEditMode") === "readonly" || access.mode === "readonly") throw new Error("Library edits are disabled by the chat window's read-only permission.");
-  if (!plan.changes.every(change => inScope(change, access))) throw new Error("Change is outside the library edit scope selected for this turn.");
+  if (!plan.changes.every(change => inScope(change, access, undo))) throw new Error("Change is outside the library edit scope selected for this turn.");
+  const parentChanges = plan.changes.filter(binding);
   let approved = false;
-  if (access.mode === "ask" || (getPref("agentLibraryEditMode") || "ask") !== access.mode) {
+  if (access.mode === "ask" || (getPref("agentLibraryEditMode") || "ask") !== access.mode
+    || (!undo && parentChanges.some(change => binding(change)?.reviewReason))) {
     if (!approve || !await approve(plan, undo)) throw new Error("Library changes were not approved.");
     approved = true;
   }
   const checkPermission = () => {
+    throwIfAborted(signal);
+    checkSources?.();
+    if (!undo && parentChanges.length && !isToolEnabled("resolve_pdf_parent")) throw new Error("Parent lookup was disabled.");
     if (!isToolEnabled("change_zotero_library")) throw new Error("The library changes tool was disabled.");
     const mode = getPref("agentLibraryEditMode") || "ask";
     if (mode === "readonly" || !approved && mode !== access.mode) throw new Error("Library edit permission changed or was revoked. Review a new request.");
@@ -328,6 +347,7 @@ export async function applyLibraryChanges(plan: LibraryChangeSet, access: Librar
     try {
       await Zotero.DB.executeTransaction(async () => {
         throwIfAborted(signal);
+        if (parentChanges.length) await checkPdfParents(parentChanges, undo);
         checkPermission();
         for (const change of plan.changes) {
           editable(targetOf(change).libraryID);
@@ -338,6 +358,7 @@ export async function applyLibraryChanges(plan: LibraryChangeSet, access: Librar
           throwIfAborted(signal);
           await writeSnapshot(undo ? change.before : change.after, targetOf(change));
         }
+        checkPermission();
       });
       committed = true;
       // Zotero normalizes note HTML; record actual committed state for conflict-safe undo.
@@ -352,6 +373,8 @@ export async function applyLibraryChanges(plan: LibraryChangeSet, access: Librar
         const target = targetOf(change);
         const obj = object(target.kind, target.libraryID, target.key);
         await obj?.reload?.().catch(() => {});
+        const parent = binding(change);
+        if (parent) await object("item", target.libraryID, parent.targetKey)?.reload?.().catch(() => {});
       }
       if (committed) throw new Error(`Library changes committed, but receipt update failed. Do not repeat the actions. Inspect change_id=${plan.id} and current targets before recovery.`, { cause: error });
       throw error;

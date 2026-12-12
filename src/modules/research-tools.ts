@@ -1,5 +1,8 @@
 import type { ToolExecutionContext } from "./tools";
 import { getItemByKey } from "./zotero-items";
+import { resolvePdfParent } from "./pdf-parent-resolver";
+import { assertParentScope, planPdfParents, refreshParentSources } from "./pdf-parent-changes";
+import { refreshPanelParents } from "./source-chips";
 import { readPdfText, readPdfPages, pdfTextStatus, searchPdfText, PdfSearchOptions, PdfPageOptions } from "./pdf-text";
 import { checkImageSize } from "./image-input";
 import { contextFingerprint } from "./agent-context";
@@ -34,13 +37,17 @@ export async function executeResearchTool(name: string, args: Record<string, unk
   if (name === "read_zotero_notes") {
     return json(await readZoteroNotes(args, context.signal));
   }
-  const { source: src, attachment } = source(context, args.key);
+  const { source: src, attachment } = source(context, name === "resolve_pdf_parent" ? args.source_id : args.key);
   const assertCurrent = () => {
     throwIfAborted(context.signal);
     if (context.session.getSource(src.id) !== src || !context.turnScope.has(src.id)) {
       throw Object.assign(new Error("The source was replaced while reading."), { name: "AbortError" });
     }
   };
+  if (name === "resolve_pdf_parent") {
+    if (args.source_id !== src.id) throw new Error("Use the exact source_id from list_sources.");
+    return json(await resolvePdfParent(src, attachment, args.identifier as string | undefined, assertCurrent, context.signal));
+  }
   if (name === "locate_pdf_content") {
     const result = await locatePdfContent(attachment, args as unknown as PdfLocateOptions, context.signal);
     assertCurrent();
@@ -114,7 +121,9 @@ async function changeLibrary(args: Record<string, unknown>, context: ToolExecuti
       const note = getItemByKey(String(action.note_key || ""), action.library_id);
       if (!action.expected_revision || !note?.isNote() || contextFingerprint(note.getNote()) !== action.expected_revision) throw new Error("Note revision missing or changed. Read the note before updating it.");
     }
-    plan = planLibraryChanges(actions); plan.id = id; plan.actionHash = contextFingerprint(actions);
+    const parents = actions?.some(a => a.action === "create_pdf_parent" || a.action === "attach_pdf_to_parent");
+    plan = parents ? { id, status: "preview", changes: planPdfParents(actions, context) } : planLibraryChanges(actions);
+    plan.id = id; plan.actionHash = contextFingerprint(actions);
     // Persist preview once so applying it cannot silently re-plan against changed user data.
     const path = PathUtils.join(getCacheDir(), "library-changes.json");
     const prepared = plan;
@@ -124,9 +133,13 @@ async function changeLibrary(args: Record<string, unknown>, context: ToolExecuti
     });
     plan = (await listLibraryChanges()).find(record => record.id === id)!;
   }
+  const prepared = plan;
+  const checkSources = () => assertParentScope(prepared, context, mode === "undo");
+  checkSources();
   if (mode !== "preview") {
     if (!context.libraryAccess) throw new Error("Library edit scope is unavailable outside an active panel turn.");
-    plan = await applyLibraryChanges(plan, context.libraryAccess, context.approveLibraryChanges, context.signal, mode === "undo");
+    plan = await applyLibraryChanges(plan, context.libraryAccess, context.approveLibraryChanges, context.signal, mode === "undo", checkSources);
+    if (refreshParentSources(context.session, plan)) refreshPanelParents(plan);
   }
   return summarizeLibraryChange(plan);
 }

@@ -29,6 +29,20 @@ export function summarizeChanges(plan: LibraryChangeSet, undo = false): Entry[] 
     const note = typeof target.data.note === "string" || typeof target.data.note_chars === "number";
     const title = target.kind === "collection" ? String(target.data.name) : target.title;
     const add = (category: Category, title: string, details: string[], note?: Entry["note"]) => entries.push({ category, title, details, identity, note });
+    const spec = target.data.pdfParent as import("./pdf-parent-changes").Binding | undefined;
+    if (spec) {
+      const info = spec.metadata;
+      const authors = info.creators?.map((c: any) => c.name || [c.firstName, c.lastName].filter(Boolean).join(" ")).join(", ");
+      const verb = undo
+        ? spec.existingKey ? uiText("Detach PDF", "恢复独立 PDF") : uiText("Detach PDF and trash new parent", "恢复独立 PDF 并将新父条目移至回收站")
+        : spec.existingKey ? uiText("Attach to existing item", "关联已有条目") : uiText("Create PDF parent", "创建 PDF 父条目");
+      const locations = spec.originalCollections.map(key => collectionName(lib, key, !undo)).join(", ");
+      add(undo ? "remove" : spec.existingKey ? "move" : "add", verb + " · " + info.title,
+        [title + " [" + identity + "]", [authors, info.publicationTitle, info.date].filter(Boolean).join(" · "),
+          spec.identifier.type + " " + spec.identifier.value + " · " + spec.targetKey, locations,
+          !undo && spec.reviewReason ? uiText("Check title and version", "请核对题名和版本") + " · " + spec.reviewReason : ""].filter(Boolean));
+      continue;
+    }
     if (!before || !after) {
       const creating = !!after;
       const type = target.kind === "collection" ? uiText("collection", "集合") : uiText("note", "笔记");

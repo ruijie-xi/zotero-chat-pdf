@@ -195,7 +195,7 @@ export async function readHistory(options: HistoryReadOptions, allowedSources: S
     const stored = saved.agentContext?.results.find(result => result.id === call.result_id);
     inheritedRefs = stored?.historyRefs || [];
     sourceIds = stored?.sourceIds || [];
-    if (["read_pdf_page", "read_pdf_text", "inspect_pdf_page", "read_image", "locate_pdf_content", "get_document_status", "list_images"].includes(call.toolName) && !sourceIds.length) {
+    if (["read_pdf_page", "read_pdf_text", "inspect_pdf_page", "read_image", "locate_pdf_content", "resolve_pdf_parent", "get_document_status", "list_images"].includes(call.toolName) && !sourceIds.length) {
       const relations = resolvedRelations(doc).filter(r => r.message_index === call.message_index && (r.kind === "read" || r.kind === "accessed"));
       sourceIds = relations.map(r => r.item_id);
       if (!sourceIds.length || relations.some(r => r.identity_uncertain)) throw new Error("Cannot establish the original document scope for this legacy result. Read the original document instead.");
