@@ -112,7 +112,7 @@ describe("local PDF text and page evidence", () => {
   it("preserves merged/distant snippet text and offsets and rejects invalid limits/cursors", async () => {
     expect(textMatches("energy", "", 100)).toEqual([]);
     const text = "before alpha match shared context another match after";
-    expect(textMatches(text, "match", 50)).toEqual([{ offset: 0, text }]);
+    expect(textMatches(text, "match", 50)).toEqual([{ offset: 0, text: text.slice(0, 50) }]);
     expect(textMatches("match" + ".".repeat(100) + "MATCH", "match", 5)).toEqual([
       { offset: 0, text: "match" }, { offset: 105, text: "MATCH" },
     ]);

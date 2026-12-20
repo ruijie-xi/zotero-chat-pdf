@@ -290,10 +290,10 @@ export async function searchPdfText(options: PdfSearchOptions, signal?: AbortSig
   const { contextFingerprint } = await import("./agent-context");
   const fingerprint = contextFingerprint([mode, options.query, options.source_id, options.library_id, options.collection_key,
     options.recursive, options.tag, options.year_from, options.year_to, snippet, examples, revisions]);
-  const cursor = options.cursor ? JSON.parse(options.cursor) : { version: 2, fingerprint, document: 0, match: 0,
+  const cursor = options.cursor ? JSON.parse(options.cursor) : { version: 3, fingerprint, document: 0, match: 0,
     counts: { matching: 0, complete: 0, partial: 0, empty: 0, unavailable: 0 } };
   const counts: SearchCounts = cursor?.counts;
-  if (!cursor || cursor.version !== 2 || cursor.fingerprint !== fingerprint || !Number.isSafeInteger(cursor.document)
+  if (!cursor || cursor.version !== 3 || cursor.fingerprint !== fingerprint || !Number.isSafeInteger(cursor.document)
     || cursor.document < 0 || cursor.document > candidates.length || !Number.isSafeInteger(cursor.match) || cursor.match < 0
     || (mode === "documents" && cursor.match !== 0) || !counts
     || [counts.matching, counts.complete, counts.partial, counts.empty, counts.unavailable].some(n => !Number.isSafeInteger(n) || n < 0)
@@ -358,7 +358,7 @@ export async function searchPdfText(options: PdfSearchOptions, signal?: AbortSig
       partial_text_documents: counts.partial, no_extractable_text_documents: counts.empty, unavailable_documents: counts.unavailable,
       scan_complete: scanned === candidates.length, traversal_complete: complete,
       text_coverage_complete: scanned === candidates.length && counts.complete === candidates.length },
-    next_cursor: complete ? null : JSON.stringify({ version: 2, fingerprint, document: doc, match, counts,
+    next_cursor: complete ? null : JSON.stringify({ version: 3, fingerprint, document: doc, match, counts,
       record_revision: match > 0 ? recordRevision : undefined }),
-    note: "Discovery returns one entry per matching PDF; snippets_per_document explicitly limits representative passages, never matching documents or available full results. Use mode=passages with source_id and the same query for complete chronological passages; overlapping snippet windows are merged, so a passage may exceed snippet_chars. Repeated-margin ranking is heuristic and never removes matches. Follow next_cursor with the same search arguments for exhaustive results; partial coverage is not proof of no matches. Progress is cumulative for this cursor chain; inspected_this_call can include a resumed PDF. Traversal completion is separate from reported text availability. File metadata checks do not inspect PDF contents. Null page locations mean a flat Zotero index; no header/layout inference is made. Pages without text are not necessarily blank. Text may lose formulas/layout; use read_pdf_page Markdown for reading and inspect_pdf_page for careful original-image review." };
+    note: "Discovery returns one entry per matching PDF; snippets_per_document explicitly limits representative passages, never matching documents or available full results. Use mode=passages with source_id and the same query for complete chronological passages; overlapping windows merge within snippet_chars (or one whole query match); dense hits are split into bounded passages without losing occurrences. Repeated-margin ranking is heuristic and never removes matches. Follow next_cursor with the same search arguments for exhaustive results; partial coverage is not proof of no matches. Progress is cumulative for this cursor chain; inspected_this_call can include a resumed PDF. Traversal completion is separate from reported text availability. File metadata checks do not inspect PDF contents. Null page locations mean a flat Zotero index; no header/layout inference is made. Pages without text are not necessarily blank. Text may lose formulas/layout; use read_pdf_page Markdown for reading and inspect_pdf_page for careful original-image review." };
 }

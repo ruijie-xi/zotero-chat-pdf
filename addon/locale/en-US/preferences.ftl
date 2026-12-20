@@ -90,3 +90,18 @@ pref-library-edit-hint = Library edit permissions are available directly in the 
 
 pref-pdf-transcription-profile = PDF transcription model
 pref-pdf-transcription-help = Use the current chat model by default, or select a saved visual-model profile. Transcription uses separate requests with thinking disabled. Pages are cached; the agent can inspect original images for careful review.
+
+pref-tool-output-hint = Tool text is paged using local token estimates. Complete results remain available for continued reading. Smaller model windows reduce these delivery limits automatically. These are global settings, independent of model profiles.
+pref-tool-result-limit = Maximum tokens per tool result
+pref-tool-batch-limit = Maximum tool-result tokens per batch
+
+pref-mcp-title = External MCP clients
+pref-mcp-help = Use one credential per trusted local MCP server. Choose the target in Zotero before saving a fixed scope. Reading uses the enabled tools across libraries. Keep the credential private.
+pref-mcp-default = Unpaired clients
+pref-mcp-ask =
+    .label = Review each batch
+pref-mcp-readonly =
+    .label = Read only
+pref-mcp-paired =
+    .label = Require pairing
+pref-mcp-bytes = Text bytes per MCP result

@@ -58,21 +58,18 @@ export async function compactAgentContext(
   const instruction: ContextMessage = { role: "user", content: COMPACT_PROMPT + `\nAim for at most ${target} tokens. Preserve essential continuation information.` +
     (references ? `\nOriginal result references: ${references}` : "") };
   const summarize = async (messages: ContextMessage[]): Promise<string> => {
-    const request = [...messages, instruction];
-    let previousOutput = 0;
-    const initialOutput = requiredOutput;
+    let maxTokens = requiredOutput;
+    let lengthFeedback = "";
     for (let attempt = 0; attempt < 3; attempt++) {
       checkAbort(signal);
       validate?.();
-      const maxTokens = budget.outputLimit(initialOutput * 2 ** attempt);
-      if (maxTokens <= previousOutput) throw new Error("Automatic compaction exhausted the configured generation limit. Original history is preserved.");
+      const request = [...messages, { ...instruction, content: instruction.content + lengthFeedback }];
       if (!budget.fits(request, tools, maxTokens)) {
         requiredOutput = maxTokens;
         throw new ProviderContextError("Compaction needs a smaller group to reserve the complete generation allowance.");
       }
       budget.assertFits(request, tools, maxTokens);
-      previousOutput = maxTokens;
-      const result = await chatWithTools(request, tools, undefined, undefined, signal, false, { maxTokens, settings });
+      const result = await chatWithTools(request, tools, undefined, undefined, signal, false, { maxTokens, settings, toolChoice: "none" });
       onUsage(result.usage);
       compactUsage = sumTokenUsage([compactUsage, result.usage]);
       (context.data.requests ||= []).push({ kind: "compact", generation: context.data.checkpoints.length, usage: result.usage,
@@ -80,11 +77,24 @@ export async function compactAgentContext(
       void logGenerationResult("compact", settings?.model || "unknown", budget.requestMetadata(maxTokens), budget.count(request, tools), result);
       budget.counter.observe(request, tools, result.usage);
       checkAbort(signal);
-      if (result.finishReason === "length") continue;
-      if (!result.tool_calls?.length && result.content.trim() && budget.counter.text(result.content) <= target) return result.content.trim();
-      throw new Error("Automatic compaction did not return a complete checkpoint within its token target. History and stored results were preserved.");
+      if (result.finishReason === "length") {
+        const nextOutput = budget.outputLimit(maxTokens * 2);
+        if (nextOutput <= maxTokens) throw new Error("Automatic compaction exhausted the configured generation limit. Original history is preserved.");
+        maxTokens = nextOutput;
+        continue;
+      }
+      const summary = result.content.trim();
+      if (result.tool_calls?.length || !summary) throw new Error("Automatic compaction did not return a complete text checkpoint. History and stored results were preserved.");
+      const summaryTokens = budget.counter.text(summary);
+      // The requested summary length is a soft goal. The complete resumed request,
+      // including harness receipts, schemas and the current user, is the hard limit.
+      const retained = budget.count([original[0], { role: "assistant", content: context.checkpointContent(summary) }, latestUser], tools);
+      if (summaryTokens <= target || (retained <= budget.inputLimit() * 0.55 && retained < budget.count(original, tools))) return summary;
+      // Retry from the original evidence, never by slicing a completed checkpoint.
+      // A length correction does not require a larger generation allowance.
+      lengthFeedback = `\nThe previous checkpoint used ${summaryTokens} tokens and left too little continuation capacity. Rewrite more concisely, aiming for at most ${target} tokens. Keep essential objectives, pending work and evidence references; omit repetitive detail.`;
     }
-    throw new Error("Automatic compaction exhausted its output allowance after three attempts. History and stored results were preserved.");
+    throw new Error("Automatic compaction could not produce a complete checkpoint with enough continuation capacity after three attempts. History and stored results were preserved.");
   };
   const summarizeGroups = async (head: ContextMessage[], groups: ContextMessage[][], rejected?: ProviderRequestSizeError): Promise<string> => {
     checkAbort(signal);

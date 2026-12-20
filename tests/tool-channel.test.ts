@@ -16,21 +16,23 @@ describe("MCP session and image adaptation", () => {
       context.session.addSource("PDF12345", "Paper", undefined, 1);
       return String(before);
     });
-    expect((await invoke()).content[0]).toMatchObject({ text: "0\n[Stored result: result-1]" });
-    expect((await invoke()).content[0]).toMatchObject({ text: "1\n[Stored result: result-2]" });
-    expect((await invoke("other-client-1234")).content[0]).toMatchObject({ text: "0\n[Stored result: result-1]" });
+    expect((await invoke()).content[0]).toMatchObject({ text: "0" });
+    expect((await invoke()).content[0]).toMatchObject({ text: "1" });
+    expect((await invoke("other-client-1234")).content[0]).toMatchObject({ text: "0" });
     expect(vi.mocked(executeTool).mock.calls[1][2].turnScope).toEqual(new Set(["1:PDF12345"]));
     closeToolSession(client);
-    expect((await invoke()).content[0]).toMatchObject({ text: "0\n[Stored result: result-1]" });
+    expect((await invoke()).content[0]).toMatchObject({ text: "0" });
   });
-  it("returns full text and native page bytes as MCP image content without base64 in the text result", async () => {
+  it("pages large text while delivering native page bytes separately as MCP image content", async () => {
     vi.mocked(executeTool).mockImplementation(async (_name, _args, context) => {
       context.deliverImage!({ sourceId: "1:PDF12345", path: "page-2.jpg", mime: "image/jpeg", byteLength: 4, dataUrl: "data:image/jpeg;base64,/9j/4A==" });
       return "page 2 evidence ".repeat(10000);
     });
     const result = await invoke();
     expect(result.isError).toBe(false);
-    expect(result.content[0]).toEqual({ type: "text", text: `${"page 2 evidence ".repeat(10000)}\n[Stored result: result-1]` });
+    expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining('"next_start":') });
+    expect((result.content[0] as { text: string }).text.length).toBeLessThanOrEqual(8000);
+    expect(vi.mocked(executeTool).mock.calls[0][2].session.getAgentContext()!.data.results[0].content).toHaveLength(160000);
     expect(result.content[1]).toEqual({ type: "image", mimeType: "image/jpeg", data: "/9j/4A==" });
   });
   it("delivers multiple images beyond 20 MiB without a cumulative byte quota", async () => {
@@ -42,7 +44,7 @@ describe("MCP session and image adaptation", () => {
     const result = await invoke();
     expect(result.content.filter(block => block.type === "image")).toHaveLength(3);
     expect(result.content[1]).toMatchObject({ type: "text", text: expect.stringContaining("PDF page 1") });
-    expect((await invoke()).content[0]).toMatchObject({ text: "next\n[Stored result: result-2]" });
+    expect((await invoke()).content[0]).toMatchObject({ text: "next" });
   });
   it.each(["cancel", "close", "reset", "unload"])("propagates %s to the active execution", async action => {
     let signal: AbortSignal | undefined;

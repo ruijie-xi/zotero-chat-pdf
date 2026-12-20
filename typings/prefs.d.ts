@@ -27,8 +27,13 @@ declare namespace _ZoteroTypes {
       "maxOutputTokens": number;
       "requestedOutputTokens": number;
       "imageTokenReserve": number;
+      "toolResultTokenLimit": number;
+      "toolBatchTokenLimit": number;
       "tokenizerMode": string;
       "modelCapabilitiesRevision": number;
+      "mcpClients": string;
+      "mcpDefaultAccess": string;
+      "mcpTextBytes": number;
       "disabledTools": string;
       "braveSearchApiKey": string;
       "debugLogMode": string;

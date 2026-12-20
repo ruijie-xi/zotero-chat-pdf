@@ -76,7 +76,7 @@ Chat is agent-only. `handleSend()` builds provider messages before adding the cu
 - One `ToolExecutionContext` carries session, TurnScope, abort signal, request ID, and window ID through a send.
 - Read-only tools may run concurrently. If a batch contains a mutating tool, execute the whole batch serially in model order.
 - Abort errors must terminate the turn; do not convert them into ordinary model-visible tool errors.
-- Keep current tool results complete. Do not add hidden output caps. Make any caller limits, network hard limits, size accounting, and context budgets explicit.
+- Store complete tool results before delivery. Apply the explicit shared text delivery limits (default 8,000 locally estimated tokens per result and 16,000 per native batch); return exact ranges or stable search cursors, never silently discard overflow. Search matching and ranking must use full fields before compact formatting. No cumulative reading quota applies.
 - Preserve provider-specific DeepSeek and Gemini thinking/replay fields only for compatible endpoints.
 
 ## Source and Session Rules
@@ -85,7 +85,8 @@ Chat is agent-only. `handleSend()` builds provider messages before adding the cu
 - Stable source identity is `libraryID:attachmentKey`; a bare key is valid only when unique.
 - Editor source mentions define TurnScope. With no mentions, the turn uses all session sources.
 - Message source snapshots are historical display data, not session restoration authority.
-- Document tools must enforce TurnScope.
+- Document tools must enforce TurnScope. MCP can resolve an exact attachment into its own scope. Native mentions retain their normal restrictions.
+- Trust only grants authenticated at the bridge. Recheck the principal, tool switches, scope and revisions before writes. Return pending external reviews immediately and keep receipts isolated per principal.
 - Removing a source must cancel its active turn and revoke delivery of pending page/image reads.
 - Failed and cancelled assistant turns are persisted terminal states.
 - Clear must persist an empty session; deletion must not be undone by late background saves.
@@ -107,6 +108,11 @@ Preference defaults live in `addon/prefs.js`, types in `typings/prefs.d.ts`, UI 
 | `activeProfile` | string | `""` |
 | `pdfTranscriptionProfile` | string | `""` (current chat model) |
 | `agentMaxIterations` | number | `10` |
+| `toolResultTokenLimit` | number | `8000` (local estimate; per textual result) |
+| `toolBatchTokenLimit` | number | `16000` (local estimate; native batch) |
+| `mcpClients` | string | `[]` (paired server grants with digests only) |
+| `mcpDefaultAccess` | string | `ask` (unpaired clients, also `readonly` or `paired`) |
+| `mcpTextBytes` | number | `8192` (per external text result, minimum 1024) |
 | `agentLibraryEditMode` | string | `ask` (review each batch; optional selected/collection/library scope) |
 | `contextWindowTokens` | number | `0` (automatic) |
 | `inputTokenLimit` | number | `0` (automatic) |

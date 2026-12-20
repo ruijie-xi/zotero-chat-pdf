@@ -1,3 +1,6 @@
+import { webcrypto } from "node:crypto";
+import { callChannelTool, closeToolSession, resetToolChannel } from "../src/modules/tool-channel";
+import { digestToken, type ClientGrant } from "../src/modules/mcp-policy";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLibraryChanges, planLibraryChanges, listLibraryChanges, captureLibraryAccess, describeLibraryAccess, summarizeLibraryChange, LibraryAccess } from "../src/modules/library-changes";
 const disk = new Map<string, Uint8Array>(), items = new Map<string, any>(), collections = new Map<string, any>();
@@ -239,5 +242,79 @@ describe("reversible scoped library changes", () => {
     expect(review).toHaveBeenCalledWith(plan, true);
     expect(items.get("ITEM0001").getTags()).toContainEqual({ tag: "read", type: 0 });
     expect((await listLibraryChanges())[0].status).toBe("applied");
+  });
+});
+
+describe("external library receipts", () => {
+  const client_id = "qualified-client-123";
+  const actions = [{ action: "add_tags", library_id: 1, item_keys: ["ITEM0001"], tags: ["checked"] }];
+  const grant: ClientGrant = { name: "Fixture", id: "fixture", access, digest: "", disabled: [], allowUnverified: false };
+  let clients: ClientGrant[];
+  const change = async (args: object, principal?: ClientGrant, client = client_id) => {
+    const result = await callChannelTool({ client_id: client, request_id: "request-123456789", name: "change_zotero_library", arguments: args }, principal);
+    const value = (result.content[0] as {text: string}).text;
+    if (result.isError) throw new Error(value);
+    return JSON.parse(value);
+  };
+  beforeEach(async () => {
+    resetToolChannel();
+    document.body.replaceChildren();
+    Object.defineProperty(window.crypto, "subtle", { configurable: true, value: webcrypto.subtle });
+    grant.digest = await digestToken("1".repeat(64));
+    clients = [grant];
+    vi.mocked(Zotero.Prefs.get).mockImplementation(key => (String(key).endsWith("cacheDir") ? "/cache" :
+      String(key).endsWith("agentLibraryEditMode") ? mode : String(key).endsWith("mcpClients") ? JSON.stringify(clients) : undefined) as never);
+  });
+  it("keeps fixed grants independent from window selection and scopes replays, lists and undo to the paired principal", async () => {
+    mode = "readonly";
+    const operation_id = "tag-1";
+    const first = await change({ operation_id, actions }, grant);
+    expect(first).toMatchObject({ status: "applied", can_apply: true, review_required: false });
+    expect(await change({ mode: "status", operation_id }, grant)).toMatchObject({ status: "applied" });
+    closeToolSession(client_id, grant);
+    expect(await change({ operation_id, actions }, grant)).toMatchObject({ change_id: first.change_id, status: "applied" });
+    await expect(change({ operation_id, actions: [{ ...actions[0], tags: ["other"] }] }, grant)).rejects.toThrow("different actions");
+    expect(saved).toBe(1);
+    const other = { ...grant, id: "another", digest: "2".repeat(64) };
+    clients.push(other);
+    await expect(change({ mode: "status", change_id: first.change_id }, other)).rejects.toThrow("Unknown");
+    expect(await change({ mode: "list" }, other)).toMatchObject({ total_results: 0 });
+    expect(await change({ mode: "undo", change_id: first.change_id }, grant)).toMatchObject({ status: "undone" });
+    expect(await change({ operation_id, actions }, grant)).toMatchObject({ status: "undone" });
+    expect(saved).toBe(2);
+    clients = [];
+    await expect(change({ mode: "list" }, grant)).rejects.toThrow("revoked");
+  });
+  it("requires real review for an unpaired client even with full panel grants, and cancels on close", async () => {
+    expect(await change({ mode: "access" })).toMatchObject({ mode: "ask" });
+    const first = await change({ actions, operation_id: "1" });
+    expect(first).toMatchObject({ status: "review_unavailable", persisted_status: "preview", review_required: true });
+    const root = document.createElement("div"), messages = document.createElement("div");
+    root.id = "chatpdf-root"; messages.id = "chatpdf-messages"; root.append(messages); document.body.append(root);
+    const request = { mode: "apply", change_id: first.change_id };
+    expect(await change(request)).toMatchObject({ status: "pending_review" });
+    expect(await change(request)).toMatchObject({ status: "pending_review" });
+    expect(messages.children.length).toBe(1);
+    messages.querySelector("button")!.click();
+    expect(await change({ mode: "status", change_id: first.change_id })).toMatchObject({ status: "pending_review" });
+    closeToolSession(client_id);
+    expect(messages.children.length).toBe(0);
+    expect(saved).toBe(0);
+    document.body.replaceChildren();
+  });
+  it("denies outside fixed scope and cannot self-authorize", async () => {
+    const restricted = { ...grant, access: { ...access, libraryID: 3 } };
+    clients = [restricted];
+    expect(await change({ actions }, restricted)).toMatchObject({ status: "denied", can_apply: false, review_required: false });
+    await expect(change({ actions, approved: true }, restricted)).rejects.toThrow();
+    expect(saved).toBe(0);
+  });
+  it("uses a unique modern Zotero selection or fails closed", () => {
+    const pane = { getSelectedLibraryIDs: () => [1], getSelectedCollections: () => [collections.get("COL00001")],
+      getSelectedLibraryID: vi.fn(), getSelectedItems: () => [] };
+    expect(captureLibraryAccess({ ZoteroPane: pane } as any, "library").libraryID).toBe(1);
+    pane.getSelectedLibraryIDs = () => [1, 2];
+    expect(captureLibraryAccess({ ZoteroPane: pane } as any, "library").libraryID).toBeUndefined();
+    expect(pane.getSelectedLibraryID).not.toHaveBeenCalled();
   });
 });

@@ -19,8 +19,13 @@ pref("maxOutputTokens", 0);
 // 0 uses the resolved model maximum; positive values are explicit user ceilings, including reasoning and retries.
 pref("requestedOutputTokens", 0);
 pref("imageTokenReserve", 0);
+pref("toolResultTokenLimit", 8000);
+pref("toolBatchTokenLimit", 16000);
 pref("tokenizerMode", "auto");
 pref("modelCapabilitiesRevision", 0);
+pref("mcpClients", "[]");
+pref("mcpDefaultAccess", "ask");
+pref("mcpTextBytes", 8192);
 pref("disabledTools", "[]");
 pref("braveSearchApiKey", "");
 pref("debugLogMode", "metadata");

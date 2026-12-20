@@ -105,6 +105,21 @@
     <html:label for="zotero-prefpane-__addonRef__-agentAutoContinue" data-l10n-id="pref-agent-auto-continue"></html:label>
     <html:input type="checkbox" id="zotero-prefpane-__addonRef__-agentAutoContinue" preference="agentAutoContinue" />
   </hbox>
+  <html:details class="chatpdf-pref-section">
+    <html:summary data-l10n-id="pref-mcp-title"/>
+    <html:p data-l10n-id="pref-mcp-help"/>
+    <html:label data-l10n-id="pref-mcp-default"/>
+    <menulist id="zotero-prefpane-__addonRef__-mcpDefaultAccess" preference="mcpDefaultAccess" native="true">
+      <menupopup>
+        <menuitem value="ask" data-l10n-id="pref-mcp-ask"/>
+        <menuitem value="readonly" data-l10n-id="pref-mcp-readonly"/>
+        <menuitem value="paired" data-l10n-id="pref-mcp-paired"/>
+      </menupopup>
+    </menulist>
+    <html:label for="zotero-prefpane-__addonRef__-mcpTextBytes" data-l10n-id="pref-mcp-bytes"/>
+    <html:input id="zotero-prefpane-__addonRef__-mcpTextBytes" type="number" min="1024" step="1" preference="mcpTextBytes" class="chatpdf-pref-limit"/>
+    <html:div id="zotero-prefpane-__addonRef__-mcpClients"/>
+  </html:details>
   <html:details class="chatpdf-preference-advanced">
     <html:summary data-l10n-id="pref-tool-switches"/>
     <html:p data-l10n-id="pref-tool-switches-help"/>
@@ -142,6 +157,9 @@
   <hbox align="center"><html:label data-l10n-id="pref-max-output-tokens"/><html:input type="number" id="zotero-prefpane-__addonRef__-maxOutputTokens" preference="maxOutputTokens" min="0" step="1" class="chatpdf-pref-limit"/></hbox>
   <hbox align="center"><html:label data-l10n-id="pref-requested-output-tokens"/><html:input type="number" id="zotero-prefpane-__addonRef__-requestedOutputTokens" preference="requestedOutputTokens" min="0" step="1" class="chatpdf-pref-limit"/></hbox>
   <hbox align="center"><html:label data-l10n-id="pref-image-token-reserve"/><html:input type="number" id="zotero-prefpane-__addonRef__-imageTokenReserve" preference="imageTokenReserve" min="0" step="1" class="chatpdf-pref-limit"/></hbox>
+  <description data-l10n-id="pref-tool-output-hint"/>
+  <hbox align="center"><html:label for="zotero-prefpane-__addonRef__-toolResultTokenLimit" data-l10n-id="pref-tool-result-limit"/><html:input type="number" id="zotero-prefpane-__addonRef__-toolResultTokenLimit" preference="toolResultTokenLimit" min="512" step="1" class="chatpdf-pref-limit"/></hbox>
+  <hbox align="center"><html:label for="zotero-prefpane-__addonRef__-toolBatchTokenLimit" data-l10n-id="pref-tool-batch-limit"/><html:input type="number" id="zotero-prefpane-__addonRef__-toolBatchTokenLimit" preference="toolBatchTokenLimit" min="512" step="1" class="chatpdf-pref-limit"/></hbox>
   <hbox align="center">
     <html:label data-l10n-id="pref-tokenizer-mode" />
     <menulist id="zotero-prefpane-__addonRef__-tokenizerMode" preference="tokenizerMode" native="true">

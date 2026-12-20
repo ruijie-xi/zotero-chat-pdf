@@ -1,3 +1,5 @@
+import { sourceTools, resolveDocument, sourceArgument, checkDocument } from "./document-access";
+import { clientAllows, type ExternalAccess } from "./mcp-policy";
 import { ChatSession } from "./chat-session";
 import { executeHistoryTool } from "./history-tools";
 import { assertHistoryRefs, type HistoryRef } from "./history-query";
@@ -31,6 +33,9 @@ import {
   ZoteroCollectionSummary,
   ZoteroItemSummary,
 } from "./zotero-items";
+import { toolOutputPolicy, type ToolOutputPolicy } from "./tool-output";
+import { pageSearchRecords } from "./search-pagination";
+import { fuzzyTextScore, libraryQueryScore, matchesSearch, searchExcerpt, searchFields } from "./library-search";
 
 function positiveIntegerOrUndefined(value: unknown): number | undefined {
   if (value === undefined || value === null || value === "") return undefined;
@@ -43,11 +48,11 @@ function limitResults<T>(items: T[], maxResults?: number): T[] {
   return maxResults === undefined ? items : items.slice(0, maxResults);
 }
 
-function countLabel(returned: number, total: number): string {
-  return returned === total ? `${total} total` : `${returned} of ${total} returned`;
-}
-
 export interface ToolExecutionContext {
+  external?: ExternalAccess;
+  resolvedSourceId?: string;
+  reviewSignal?: AbortSignal;
+  outputPolicy?: ToolOutputPolicy;
   recordHistoryAccess?: (refs: HistoryRef[], sources: string[]) => void;
   callId?: string;
   deliverVisual?: (ref: import("./visual-model").VisualRef) => void;
@@ -82,6 +87,18 @@ export async function executeTool(
       throw new Error("The model endpoint rejected image inputs in this session. Use read_pdf_page Markdown with the configured visual helper, or read_pdf_text, metadata, notes and annotations instead.");
     }
     validateToolArguments(args, definition.function.parameters);
+    if (context.external) {
+      context.external.assertCurrent();
+      if (!clientAllows(context.external.client, name) || (name === "read_pdf_page" && args.refresh && !clientAllows(context.external.client, "refresh"))) {
+        throw new Error("This client's MCP access does not allow the requested operation.");
+      }
+    }
+    if (sourceTools.has(name)) {
+      const key = await resolveDocument(sourceArgument(args), context, name === "read_image" || name === "list_images");
+      args = name === "resolve_pdf_parent" ? { ...args, source_id: key } : { ...args, key };
+      if (context.external && ["inspect_pdf_page", "read_pdf_page"].includes(name) &&
+          args.page === undefined && args.pages === undefined && args.count === undefined) args.count = 2;
+    }
     let result: string;
 
     switch (name) {
@@ -95,12 +112,19 @@ export async function executeTool(
         const memory = session.getAgentContext();
         if (!memory) throw new Error("No stored results are available in this session.");
         const original = memory.data.results.find(result => result.id === args.result_id);
+        if (context.external && original) {
+          if (!getToolDefinitions().some(t => t.function.name === original.toolName) || !clientAllows(context.external.client, original.toolName)) throw new Error("The original tool is disabled.");
+          original.sourceIds.forEach(checkDocument);
+        }
         if (original?.historyRefs) await assertHistoryRefs(original.historyRefs, context.signal);
         const start = args.start === undefined ? 0 : Number(args.start);
         const requested = args.max_chars === undefined ? Number.MAX_SAFE_INTEGER : Number(args.max_chars);
         if (!Number.isSafeInteger(requested) || requested <= 0) throw new Error("max_chars must be a positive integer.");
-        return (context.readStoredResult || memory.readResult.bind(memory))(String(args.result_id || ""), start, requested,
-          new Set(session.getSources().filter(source => context.turnScope.has(source.id)).map(source => source.id)));
+        const allowed = new Set(session.getSources().filter(source => context.turnScope.has(source.id)).map(source => source.id));
+        if (context.readStoredResult) return context.readStoredResult(String(args.result_id || ""), start, requested, allowed);
+        const policy = context.outputPolicy || await toolOutputPolicy();
+        return memory.readResultPage(String(args.result_id || ""), start, Math.min(requested, policy.single * 8), allowed,
+          text => policy.count(text) <= policy.single).content;
       }
       case "list_images":
       case "read_image": {
@@ -124,22 +148,22 @@ export async function executeTool(
         result = await executeListSources(context);
         break;
       case "search_zotero_library":
-        result = await executeSearchZoteroLibrary(args, session);
+        result = await executeSearchZoteroLibrary(args, context);
         break;
       case "search_zotero_annotations":
-        result = await executeSearchZoteroAnnotations(args);
+        result = await executeSearchZoteroAnnotations(args, context);
         break;
       case "get_zotero_item":
-        result = await executeGetZoteroItem(args, session, context.signal);
+        result = await executeGetZoteroItem(args, session, context.signal, !!context.external);
         break;
       case "list_zotero_collections":
-        result = await executeListZoteroCollections(args);
+        result = await executeListZoteroCollections(args, context);
         break;
       case "list_collection_items":
-        result = await executeListCollectionItems(args, session);
+        result = await executeListCollectionItems(args, context);
         break;
       case "get_current_zotero_selection":
-        result = await executeGetCurrentZoteroSelection(session);
+        result = await executeGetCurrentZoteroSelection(session, !!context.external);
         break;
       case "add_zotero_item_to_session":
         result = await executeAddZoteroItemToSession(args, context);
@@ -158,6 +182,7 @@ export async function executeTool(
 
     const durationMs = Date.now() - startTime;
     Zotero.debug(`[ChatPDF] executeTool: ${name} done in ${durationMs}ms, result=${result.length} chars`);
+    if (context.external) return result;
     return `${result}\n\n[Tool result metadata: ${result.length} characters; no hidden truncation applied.]`;
   } catch (err: any) {
     if (context.signal?.aborted || err?.name === "AbortError") throw err;
@@ -178,11 +203,13 @@ function validateSourceKey(identifier: string, context: ToolExecutionContext, to
 
 async function executeListSources(context: ToolExecutionContext): Promise<string> {
   const sources = context.session.getSources().filter(source => context.turnScope.has(source.id));
+  if (!sources.length && context.external) return JSON.stringify({ sources: [] });
   if (!sources.length) return "No sources in this turn. Add relevant PDFs or images with add_zotero_item_to_session.";
   return JSON.stringify({ sources: sources.map(source => ({
     source_id: source.id, title: source.title, parent_key: source.parentKey || null, kind: source.kind || "pdf",
+    ...(context.external ? { pinned: context.external.pinned.has(source.id) } : {}),
     status: source.status, read_with: source.kind === "image" ? "read_image" : "read_pdf_page",
-  })), note: "PDF text supports search and text-based reading. Inspect original page images for visual details when available." });
+  })), note: context.external ? undefined : "PDF text supports search and text-based reading. Inspect original page images for visual details when available." });
 }
 
 function normalizeYear(value: unknown): number | undefined {
@@ -199,6 +226,26 @@ function sessionStatusForItem(item: ZoteroItemSummary, session: ChatSession): st
   if (!item.pdfKey) return "not in session";
   const source = session.getSource(item.pdfKey, item.libraryID);
   return source ? `in session (${source.status})` : "not in session";
+}
+
+function itemIdentity(item: ZoteroItemSummary) {
+  const ids = (item.pdfKeys || (item.pdfKey ? [item.pdfKey] : [])).map(key => `${item.libraryID}:${key}`);
+  return { item_id: `${item.libraryID}:${item.key}`, key: item.key, library_id: item.libraryID,
+    source_id: ids.length === 1 ? ids[0] : null,
+    ...(ids.length > 1 ? { source_ids: ids } : {}),
+    ...(item.pdfKey === item.key && !item.parentKey ? { standalone_pdf: true } : {}) };
+}
+
+function compactItem(item: ZoteroItemSummary, full = false, query = "") {
+  const matches = query ? Object.entries(searchFields(item)).filter(([, value]) => fuzzyTextScore(value, query) > 0) : [];
+  const visible = matches.some(([field]) => ["title", "author", "year", "identifier"].includes(field));
+  const hidden = !visible && matches.find(([field]) => ["abstract", "collection", "tag"].includes(field));
+  return { ...itemIdentity(item), title: item.title, authors: item.creators, year: item.year, doi: item.doi,
+    has_pdf: item.hasPdf, abstract_available: !!item.abstractNote,
+    ...(query ? { matched: matches.map(([k]) => k) } : {}),
+    ...(query && libraryQueryScore(item, query) < 20000 ? { partial_match: true } : {}),
+    ...(hidden && !full ? { excerpt: searchExcerpt(hidden[1], query, 120) } : {}),
+    ...(full ? { type: item.itemType, abstract: item.abstractNote, tags: item.tags, collections: item.collections } : {}) };
 }
 
 function formatZoteroItemSummary(item: ZoteroItemSummary, session?: ChatSession, index?: number, includeAbstract = true): string {
@@ -247,59 +294,6 @@ function formatCollectionSummary(collection: ZoteroCollectionSummary, index: num
   return lines.join("\n");
 }
 
-function normalizeSearchText(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[\p{P}\p{S}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function searchTerms(query: string): string[] {
-  return normalizeSearchText(query).split(" ").filter((term) => term.length >= 2);
-}
-
-function fuzzyTextScore(text: string, query: string): number {
-  const normalizedText = normalizeSearchText(text);
-  const normalizedQuery = normalizeSearchText(query);
-  if (!normalizedQuery) return 1;
-  if (normalizedText.includes(normalizedQuery)) return 100 + normalizedQuery.length;
-
-  let score = 0;
-  for (const term of searchTerms(query)) {
-    if (normalizedText.includes(term)) {
-      score += 10 + term.length;
-      continue;
-    }
-    const partial = normalizedText.split(" ").some((word) => word.includes(term) || term.includes(word));
-    if (partial) score += 3;
-  }
-  return score;
-}
-
-function matchesLibraryQuery(item: ZoteroItemSummary, query: string): boolean {
-  const haystack = [
-    item.title,
-    item.creators.join(" "),
-    item.year || "",
-    item.itemType || "",
-    item.abstractNote || "",
-    item.tags.join(" "),
-    item.collections.join(" "),
-  ].join(" ");
-  return fuzzyTextScore(haystack, query) > 0;
-}
-
-function libraryQueryScore(item: ZoteroItemSummary, query: string): number {
-  return fuzzyTextScore([
-    item.title,
-    item.creators.join(" "),
-    item.abstractNote || "",
-    item.tags.join(" "),
-    item.collections.join(" "),
-  ].join(" "), query);
-}
-
 function annotationQueryScore(annotation: ZoteroAnnotationSummary, query: string): number {
   const annotationContent = [
     annotation.text || "",
@@ -314,11 +308,11 @@ function annotationQueryScore(annotation: ZoteroAnnotationSummary, query: string
   return fuzzyTextScore(annotationContent, query) * 3 + fuzzyTextScore(paperMetadata, query);
 }
 
-async function executeSearchZoteroLibrary(args: Record<string, unknown>, session: ChatSession): Promise<string> {
+async function executeSearchZoteroLibrary(args: Record<string, unknown>, context: ToolExecutionContext): Promise<string> {
   const query = String(args.query || "").trim();
   if (!query) return "Error: query is required.";
 
-  const maxResults = positiveIntegerOrUndefined(args.max_results);
+  return pageSearchRecords("search_zotero_library", args, context, async () => {
   const yearFrom = normalizeYear(args.year_from);
   const yearTo = normalizeYear(args.year_to);
   const itemType = String(args.item_type || "").trim().toLowerCase();
@@ -326,33 +320,32 @@ async function executeSearchZoteroLibrary(args: Record<string, unknown>, session
 
   const allSummaries = (await getAllLibraryItems())
     .map(summarizeZoteroItem)
-    .filter((item) => matchesLibraryQuery(item, query))
+    .filter((item) => matchesSearch(item, query, String(args.search_field || "all"), String(args.match_mode || "broad")))
     .filter((item) => yearFrom === undefined || Number(item.year) >= yearFrom)
     .filter((item) => yearTo === undefined || Number(item.year) <= yearTo)
     .filter((item) => !itemType || (item.itemType || "").toLowerCase() === itemType)
     .filter((item) => hasPdf === undefined || item.hasPdf === hasPdf)
     .sort((a, b) => libraryQueryScore(b, query) - libraryQueryScore(a, query));
-  const summaries = limitResults(allSummaries, maxResults);
-
-  if (allSummaries.length === 0) {
-    return `No Zotero library items found for "${query}".`;
-  }
-
-  const lines = [`Zotero library results for "${query}" (${countLabel(summaries.length, allSummaries.length)}):`, ""];
-  summaries.forEach((item, i) => lines.push(formatZoteroItemSummary(item, session, i + 1), ""));
-  lines.push("Add relevant PDFs with add_zotero_item_to_session, then read_pdf_page for Markdown or inspect_pdf_page for careful visual review.");
-  return lines.join("\n");
+  return { heading: `Zotero library results for "${query}"`, records: allSummaries.map((item, i) => {
+    if (context.external) return { brief: JSON.stringify(compactItem(item, false, query)), full: JSON.stringify(compactItem(item, true, query)) };
+    const fields = Object.entries(searchFields(item)).filter(([, value]) => fuzzyTextScore(value, query) > 0);
+    const excerpts = fields.filter(([field]) => !["title", "author", "year", "item_type"].includes(field)).map(([field, value]) => `   ${field}_excerpt: ${searchExcerpt(value, query)}`);
+    return { full: formatZoteroItemSummary(item, context.session, i + 1),
+      brief: formatZoteroItemSummary({ ...item, tags: [], collections: [] }, context.session, i + 1, false) +
+        `\n   matched_fields: ${fields.map(([field]) => field).join(", ")}\n` + excerpts.join("\n") };
+  }) };
+  });
 }
 
-async function executeSearchZoteroAnnotations(args: Record<string, unknown>): Promise<string> {
+async function executeSearchZoteroAnnotations(args: Record<string, unknown>, context: ToolExecutionContext): Promise<string> {
+  return pageSearchRecords("search_zotero_annotations", args, context, async () => {
   const query = String(args.query || "").trim();
   const itemKey = String(args.item_key || "").trim() || undefined;
   const libraryID = positiveIntegerOrUndefined(args.library_id);
   const annotationType = String(args.annotation_type || "").trim().toLowerCase();
-  const maxResults = positiveIntegerOrUndefined(args.max_results);
 
   if (itemKey && !(getItemByKey(itemKey, libraryID))) {
-    return `Error: Zotero item "${itemKey}" was not found.`;
+    throw new Error(`Error: Zotero item "${itemKey}" was not found.`);
   }
 
   const allAnnotations = (await getAllAnnotations(itemKey, libraryID))
@@ -366,54 +359,45 @@ async function executeSearchZoteroAnnotations(args: Record<string, unknown>): Pr
       }
       return String(b.dateModified || "").localeCompare(String(a.dateModified || ""));
     });
-  const annotations = limitResults(allAnnotations, maxResults);
-
-  if (allAnnotations.length === 0) {
-    const scope = itemKey ? ` for Zotero item "${itemKey}"` : "";
-    return query
-      ? `No Zotero annotations found for "${query}"${scope}.`
-      : `No Zotero annotations found${scope}.`;
-  }
 
   const heading = query
     ? `Zotero annotation results for "${query}"`
     : "Zotero annotations";
-  return [
-    `${heading} (${countLabel(annotations.length, allAnnotations.length)}):`,
-    "",
-    ...annotations.map((annotation, index) => formatZoteroAnnotationSummary(annotation, index + 1)),
-  ].join("\n\n");
+  const identity = (annotation: ZoteroAnnotationSummary) => ({
+    source_id: annotation.attachmentKey ? annotation.libraryID + ":" + annotation.attachmentKey : null,
+    item_id: annotation.itemKey ? annotation.libraryID + ":" + annotation.itemKey : null,
+  });
+  return { heading, records: allAnnotations.map((annotation, index) => ({
+    full: context.external ? JSON.stringify({ ...annotation, ...identity(annotation) }) : formatZoteroAnnotationSummary(annotation, index + 1),
+    brief: context.external ? JSON.stringify({ ...annotation, ...identity(annotation), text: searchExcerpt(annotation.text || "", query, 120), comment: searchExcerpt(annotation.comment || "", query, 120) }) : formatZoteroAnnotationSummary({ ...annotation, text: searchExcerpt(annotation.text || "", query), comment: searchExcerpt(annotation.comment || "", query) }, index + 1),
+  })) };
+  });
 }
 
-async function executeGetZoteroItem(args: Record<string, unknown>, session: ChatSession, signal?: AbortSignal): Promise<string> {
+async function executeGetZoteroItem(args: Record<string, unknown>, session: ChatSession, signal?: AbortSignal, external = false): Promise<string> {
   const key = String(args.key || "").trim();
   if (!key) return "Error: key is required.";
   const libraryID = positiveIntegerOrUndefined(args.library_id);
   const item = getItemByKey(key, libraryID);
   if (!item) return `Error: Zotero item "${key}" was not found.`;
+  if (item.deleted || (item as any).isInTrash?.()) return "Error: Zotero item is in trash.";
+  if (external && args.detail === "summary") return JSON.stringify(compactItem(summarizeZoteroItem(item)));
   if (args.detail === "summary") return formatZoteroItemSummary(summarizeZoteroItem(item), session);
   if (args.detail !== undefined && args.detail !== "full") return "Error: detail must be full or summary.";
-  if (item.deleted || (item as any).isInTrash?.()) return "Error: Zotero item is in trash.";
+  if (external) return JSON.stringify({ ...itemIdentity(summarizeZoteroItem(item)), ...await inspectZoteroItem(item, signal) });
   return JSON.stringify({ ...await inspectZoteroItem(item, signal), session_status: sessionStatusForItem(summarizeZoteroItem(item), session) });
 }
 
-async function executeListZoteroCollections(args: Record<string, unknown>): Promise<string> {
+async function executeListZoteroCollections(args: Record<string, unknown>, context: ToolExecutionContext): Promise<string> {
+  return pageSearchRecords("list_zotero_collections", args, context, async () => {
   const query = String(args.query || "").trim().toLowerCase();
-  const maxResults = positiveIntegerOrUndefined(args.max_results);
   const allCollections = (await getAllCollections())
     .filter((collection) => !query || fuzzyTextScore(collection.name, query) > 0)
     .sort((a, b) => fuzzyTextScore(b.name, query) - fuzzyTextScore(a.name, query));
-  const collections = limitResults(allCollections, maxResults);
-
-  if (allCollections.length === 0) {
-    return query ? `No Zotero collections found for "${query}".` : "No Zotero collections found.";
-  }
-
-  return [
-    `Zotero collections (${countLabel(collections.length, allCollections.length)}):`,
-    "",
-    ...collections.map((collection, i) => formatCollectionSummary(collection, i + 1)),
-  ].join("\n\n");
+  return { heading: "Zotero collections", records: allCollections.map((collection, i) => {
+    const text = context.external ? JSON.stringify(collection) : formatCollectionSummary(collection, i + 1); return { brief: text, full: text };
+  }) };
+  });
 }
 
 function getCollectionByKey(key: string, libraryID?: number): any | null {
@@ -429,20 +413,20 @@ function getCollectionByKey(key: string, libraryID?: number): any | null {
   return null;
 }
 
-async function executeListCollectionItems(args: Record<string, unknown>, session: ChatSession): Promise<string> {
+async function executeListCollectionItems(args: Record<string, unknown>, context: ToolExecutionContext): Promise<string> {
+  return pageSearchRecords("list_collection_items", args, context, async () => {
   const key = String(args.collection_key || "").trim();
-  if (!key) return "Error: collection_key is required.";
+  if (!key) throw new Error("collection_key is required.");
   const collection = getCollectionByKey(key, positiveIntegerOrUndefined(args.library_id));
-  if (!collection) return `Error: Zotero collection "${key}" was not found.`;
+  if (!collection) throw new Error(`Zotero collection "${key}" was not found.`);
 
-  const maxResults = positiveIntegerOrUndefined(args.max_results);
   const hasPdf = typeof args.has_pdf === "boolean" ? args.has_pdf : undefined;
   let rawItems: any[];
   try {
     const maybeItems = collection.getChildItems?.() || [];
     rawItems = typeof maybeItems?.then === "function" ? await maybeItems : maybeItems;
   } catch (e: any) {
-    return `Error reading collection "${collection.name || key}": ${e.message}`;
+    throw new Error(`Error reading collection "${collection.name || key}": ${e.message}`, { cause: e });
   }
 
   const allItems = rawItems
@@ -451,22 +435,17 @@ async function executeListCollectionItems(args: Record<string, unknown>, session
     .filter(item => !args.standalone_pdfs_only || (item.isPDFAttachment?.() && !item.parentItem && !item.deleted))
     .map(summarizeZoteroItem)
     .filter((item) => hasPdf === undefined || item.hasPdf === hasPdf);
-  const items = limitResults(allItems, maxResults);
-
-  if (allItems.length === 0) {
-    return `No matching items found in Zotero collection "${collection.name || key}".`;
-  }
-
-  const includeAbstract = args.detail === "full";
-  const lines = [`Items in Zotero collection "${collection.name || key}" (${countLabel(items.length, allItems.length)}):`,
-    includeAbstract ? "Metadata detail: full (complete abstracts included)."
-      : "Metadata detail: brief (abstract bodies omitted). Use detail=full for complete abstracts, or get_zotero_item for selected items.", ""];
-  items.forEach((item, i) => lines.push(formatZoteroItemSummary(item, session, i + 1, includeAbstract), ""));
-  return lines.join("\n");
+  return { heading: `Items in Zotero collection "${collection.name || key}"`, records: allItems.map((item, i) => context.external
+    ? { brief: JSON.stringify(compactItem(item)), full: JSON.stringify(compactItem(item, true)) } : ({
+    full: formatZoteroItemSummary(item, context.session, i + 1),
+    brief: formatZoteroItemSummary({ ...item, tags: [], collections: [] }, context.session, i + 1, false),
+  })) };
+  });
 }
 
-async function executeGetCurrentZoteroSelection(session: ChatSession): Promise<string> {
+async function executeGetCurrentZoteroSelection(session: ChatSession, external = false): Promise<string> {
   const items = getSelectedZoteroItems();
+  if (external) return JSON.stringify({ items: items.map(item => compactItem(summarizeZoteroItem(item))) });
 
   if (items.length === 0) {
     return "No current Zotero selection or open reader item was found.";
@@ -493,6 +472,11 @@ async function executeAddZoteroItemToSession(args: Record<string, unknown>, cont
   const item = getItemByKey(key, positiveIntegerOrUndefined(args.library_id));
   if (!item) return `Error: Zotero item "${key}" was not found.`;
 
+  if (context.external) {
+    const source_id = await resolveDocument(`${item.libraryID}:${item.key}`, context, true);
+    context.external.pinned.add(source_id);
+    return JSON.stringify({ source_id, pinned: true });
+  }
   const added = await addZoteroItemToSession(item, session);
   if (added.sourceKey) context.turnScope.add(added.sourceKey);
   refreshOpenSourceChips();

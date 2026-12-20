@@ -38,23 +38,50 @@ describe("explicit collection metadata detail", () => {
     expect(ctx.session.getSources()).toEqual([]);
   });
 
-  it("returns every item in brief mode and makes omitted abstracts discoverable", async () => {
-    const output = await executeTool("list_collection_items", { collection_key: "COL00001", library_id: 1 }, context());
-    expect(output).toContain("44 total");
-    for (const item of items) expect(output).toContain(`key: ${item.key}`);
-    expect(output).toContain("Metadata detail: brief (abstract bodies omitted)");
+  it("searches full abstracts before formatting brief output and reads full details from the same snapshot", async () => {
+    Object.assign(Zotero.Items, { getAll: vi.fn(async () => items) });
+    const ctx = context();
+    const page = await executeTool("search_zotero_library", { query: "EXACT ABSTRACT END" }, ctx);
+    const metadata = JSON.parse(page.split("\n")[0]);
+    // Initials such as "A" must not match longer search terms in reverse.
+    expect(metadata.total_results).toBe(1);
+    expect(page).toContain("abstract_excerpt:");
+    expect(page).toContain("EXACT ABSTRACT END");
+    expect(page.length).toBeLessThan(8000);
+    const full = await executeTool("search_zotero_library", { query: "EXACT ABSTRACT END", cursor: metadata.page_cursor, detail: "full" }, ctx);
+    expect(full).toContain("read_tool_result");
+    expect(ctx.session.getAgentContext()!.data.results[0].content).toContain(abstract);
+    expect(Zotero.Items.getAll).toHaveBeenCalledTimes(1);
+  });
+  it("returns every item across brief pages and makes omitted abstracts discoverable", async () => {
+    const ctx = context(), keys: string[] = [];
+    let cursor: string | undefined, output = "", firstReads = 0;
+    do {
+      const page = await executeTool("list_collection_items", { collection_key: "COL00001", library_id: 1, ...(cursor ? { cursor } : {}) }, ctx);
+      const metadata = JSON.parse(page.split("\n")[0]);
+      firstReads ||= children.mock.calls.length;
+      expect(metadata.total_results).toBe(44);
+      expect(metadata.returned).toBeLessThanOrEqual(20);
+      keys.push(...Array.from(page.matchAll(/key: (ITEM\d+)/g), match => match[1]));
+      cursor = metadata.next_cursor || undefined; output += page;
+    } while (cursor);
+    expect(keys).toEqual(items.map(item => item.key));
+    expect(children).toHaveBeenCalledTimes(firstReads);
+    expect(output).toContain("Metadata detail: brief");
     expect(output).toContain("detail=full");
     expect(output).toContain("abstract_available: yes");
     expect(output).toContain("abstract_available: no");
     expect(output).not.toContain("Complete abstract line");
-    expect(output).toContain("tags: IGA");
+    expect(output).not.toContain("tags: IGA");
     expect(output).toContain("creators: A Researcher");
   });
 
   it("returns complete multiline abstracts on request and preserves individual item retrieval", async () => {
-    const full = await executeTool("list_collection_items", { collection_key: "COL00001", library_id: 1, detail: "full" }, context());
-    expect(full).toContain("44 total");
-    expect(full).toContain(`abstract: ${abstract}`);
+    const ctx = context();
+    const full = await executeTool("list_collection_items", { collection_key: "COL00001", library_id: 1, detail: "full" }, ctx);
+    expect(JSON.parse(full.split("\n")[0]).total_results).toBe(44);
+    expect(full).toContain("read_tool_result");
+    expect(ctx.session.getAgentContext()!.data.results[0].content).toContain(`abstract: ${abstract}`);
     expect(full).toContain("Metadata detail: full");
     const selected = await executeTool("get_zotero_item", { key: items[0].key, library_id: 1, detail: "summary" }, context());
     expect(selected).toContain(`abstract: ${abstract}`);
@@ -64,9 +91,10 @@ describe("explicit collection metadata detail", () => {
     const invalid = await executeTool("list_collection_items", { collection_key: "COL00001", detail: "summary" }, context());
     expect(invalid).toContain("unsupported value");
     expect(children).not.toHaveBeenCalled();
-    const limited = await executeTool("list_collection_items", { collection_key: "COL00001", detail: "full", max_results: 1 }, context());
+    const ctx = context();
+    const limited = await executeTool("list_collection_items", { collection_key: "COL00001", detail: "full", max_results: 1 }, ctx);
     expect(limited).toContain("1 of 44 returned");
-    expect(limited).toContain(abstract);
+    expect(ctx.session.getAgentContext()!.data.results[0].content).toContain(abstract);
     expect(limited).not.toContain("key: ITEM0002");
   });
 });

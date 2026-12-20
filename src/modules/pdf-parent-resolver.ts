@@ -13,6 +13,7 @@ export interface ParentCandidate {
   fileRevision: string;
   existingKey?: string;
   reviewReason?: string;
+  uniqueIdentifier?: boolean;
 }
 const pending = new WeakMap<SourceItem, Map<string, ParentCandidate>>();
 
@@ -178,7 +179,10 @@ export async function resolvePdfParent(source: SourceItem, pdf: Zotero.Item, inp
   const fileRevision = await pdfRevision(pdf);
   check();
   if (fileRevision !== contextFingerprint(file.stamp)) throw new Error("PDF changed during lookup. Resolve again.");
-  const candidate: ParentCandidate = { identifier, metadata, fileRevision, existingKey: exact[0]?.item.key, reviewReason };
+  const identifiers = recordIdentifiers(metadata).filter(id => id.type === identifier.type);
+  const uniqueIdentifier = onPage.length === 1 && hasID && identifiers.length > 0 &&
+    identifiers.every(id => identifierKey(id) === identifierKey(identifier));
+  const candidate: ParentCandidate = { identifier, metadata, fileRevision, existingKey: exact[0]?.item.key, reviewReason, uniqueIdentifier };
   const id = crypto.randomUUID?.() ?? Zotero.Utilities.randomString(32);
   const cache = pending.get(source) || new Map<string, ParentCandidate>();
   cache.set(id, candidate);

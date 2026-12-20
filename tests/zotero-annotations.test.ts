@@ -1,3 +1,4 @@
+import { ChatSession } from "../src/modules/chat-session";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   executeTool,
@@ -71,7 +72,7 @@ function makeAnnotation(options: {
 
 function toolContext(): ToolExecutionContext {
   return {
-    session: {} as any,
+    session: new ChatSession(),
     requestId: "annotation-test",
     windowId: "window-1",
     turnScope: new Set(),

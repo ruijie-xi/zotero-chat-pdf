@@ -1,3 +1,4 @@
+import { librarySelection } from "./library-selection";
 import { h, XUL_NS, XULMenuList } from "../utils/dom";
 import { getPref, setPref } from "../utils/prefs";
 import { uiText } from "../utils/ui-text";
@@ -27,8 +28,7 @@ export function createLibraryAccessControl(root: HTMLElement): HTMLElement {
   const refresh = () => {
     menu.value = normalized(getPref("agentLibraryEditMode"));
     const pane = (doc.defaultView as any)?.ZoteroPane;
-    const collection = pane?.getSelectedCollection?.();
-    const libraryID = pane?.getSelectedLibraryID?.();
+    const { libraryID, collection } = librarySelection(pane);
     const selected = pane?.getSelectedItems?.() || [];
     scope.textContent = menu.value === "collection" ? collection?.name || uiText("No collection selected", "未选中集合")
       : menu.value === "selected" ? uiText(`${selected.length} selected`, `已选 ${selected.length} 项`)

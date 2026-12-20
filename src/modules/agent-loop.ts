@@ -12,6 +12,7 @@ import { compactAgentContext } from "./context-compaction";
 import { logGenerationResult } from "./debug-log";
 import { ProviderImageInputError } from "./vision-support";
 import { ProviderRequestSizeError } from "./llm-transport";
+import { deliverToolResult, resultReference, toolOutputPolicy } from "./tool-output";
 
 export { IterationRecord } from "./llm-client";
 export type AgentThinkingCallback = (chunk: string, done: boolean, isNewBlock: boolean) => void;
@@ -60,6 +61,7 @@ export async function runAgentLoop(
   const settings = { ...(execution?.settings || getLLMSettings()), sessionId: session.id };
   const capabilities = await resolveModelCapabilities(settings, signal);
   const budget = new ContextBudget(capabilities, new TokenCounter(await loadTokenizer(), settings, capabilities));
+  const outputPolicy = await toolOutputPolicy(budget.inputLimit(), text => budget.counter.text(text));
   const context = session.ensureAgentContext(messages);
   const fingerprint = context.data.fingerprint;
   const latestUser = [...messages].reverse().find(message => message.role === "user" && typeof message.content === "string");
@@ -73,6 +75,7 @@ export async function runAgentLoop(
   let previousPartial = "";
   let repeatedPartial = 0;
   const toolContext: ToolExecutionContext = {
+    outputPolicy,
     llmSettings: settings,
     session, signal, requestId: execution?.requestId || `request-${Date.now()}`,
     windowId: execution?.windowId || "unknown-window",
@@ -236,6 +239,7 @@ export async function runAgentLoop(
       try { args = JSON.parse(tc.function.arguments || "{}"); } catch { /* tool validation supplies the error */ }
       return { tc, args };
     });
+    const perResultLimit = Math.min(outputPolicy.single, Math.floor(outputPolicy.batch / calls.length));
     context.data.pending = { assistant: assistantMessage(result), completed: [] };
     await save();
     const executed: { message: ContextMessage; record: IterationRecord["toolCalls"][number]; images: ImageInput[] }[] = [];
@@ -247,15 +251,12 @@ export async function runAgentLoop(
       let visual: import("./visual-model").VisualRef | undefined;
       let retrievedRange: { id: string; start: number; end: number } | undefined;
       let historyAccess: { refs: import("./history-query").HistoryRef[]; sources: string[] } | undefined;
-      const text = await executeTool(tc.function.name, args, { ...toolContext,
+      const text = await executeTool(tc.function.name, args, { ...toolContext, outputPolicy: { ...outputPolicy, single: perResultLimit },
         recordHistoryAccess(refs, sources) { historyAccess = { refs, sources }; },
         callId: tc.id,
         deliverVisual(ref) { if (tc.function.name !== "inspect_visual") visual = { id: ref.id, version: ref.version }; },
         readStoredResult(id, start, length, allowed) {
-          const page = context.readResultPage(id, start, length, allowed, content => budget.fits([
-            ...context.messages, assistantMessage(result), ...calls.map(call => ({ role: "tool" as const, tool_call_id: call.tc.id,
-              content: call.tc.id === tc.id ? content : "[Result stored; retrieve with read_tool_result.]" })),
-          ], tools));
+          const page = context.readResultPage(id, start, Math.min(length, perResultLimit * 8), allowed, content => outputPolicy.count(content) <= perResultLimit);
           retrievedRange = { id, start: page.start, end: page.end };
           return page.content;
         }, deliverImage(image) {
@@ -286,18 +287,26 @@ export async function runAgentLoop(
       }
     } else for (const call of calls) executed.push(await executeOne(call));
     check();
-    const reference = (item: typeof executed[number]): ContextMessage => ({ ...item.message, resultId: undefined,
-      content: `[Paged tool result: result_id=${item.record.resultId}, total_chars=${item.record.result.length}. The tool executed once and its complete result is stored. Body not yet delivered. Use read_tool_result(result_id="${item.record.resultId}", start=0) and follow next_start. No cumulative read quota applies.]` });
-    const completeGroup = () => [assistantMessage(result), ...executed.map(item => item.message)];
+    const storedResults = executed.map(item => context.data.results.find(stored => stored.id === item.record.resultId)!);
+    const reference = (item: typeof executed[number], index: number): ContextMessage => ({ ...item.message, resultId: undefined,
+      content: resultReference(storedResults[index]) });
+    const previews = storedResults.map(stored => deliverToolResult(context, stored, outputPolicy, perResultLimit));
+    const completeGroup = () => [assistantMessage(result), ...executed.map((item, i) => ({ ...item.message, content: previews[i].text }))];
     // Compact the completed earlier exchanges before publishing this already-executed batch.
     // Receipts stay pending throughout; cancellation must never cause re-execution.
     const canFitFresh = budget.fits([context.messages[0], latestUser, ...completeGroup()], tools);
     if (canFitFresh && !budget.fits([...context.messages, ...completeGroup()], tools) && context.messages.length > 2) await compact();
-    const delivery = executed.map(item => reference(item));
+    const delivery = executed.map(reference);
+    const delivered = [...previews];
     for (let i = 0; i < executed.length; i++) {
-      const candidate = [...delivery]; candidate[i] = executed[i].message;
-      if (budget.fits([...context.messages, assistantMessage(result), ...candidate], tools)) delivery[i] = executed[i].message;
+      delivered[i] = deliverToolResult(context, storedResults[i], outputPolicy, perResultLimit, text => {
+        const candidate = [...delivery]; candidate[i] = { ...executed[i].message, content: text };
+        return budget.fits([...context.messages, assistantMessage(result), ...candidate], tools);
+      });
+      delivery[i] = { ...executed[i].message, content: delivered[i].text,
+        resultId: delivered[i].complete ? executed[i].message.resultId : undefined };
     }
+    if (delivery.reduce((sum, message) => sum + outputPolicy.count(String(message.content)), 0) > outputPolicy.batch) throw new Error("Tool result batch exceeds its configured delivery budget. Complete results and receipts are saved; request fewer tools in one batch.");
     budget.assertFits([...context.messages, assistantMessage(result), ...delivery], tools);
     context.append(assistantMessage(result));
     for (let i = 0; i < executed.length; i++) {
@@ -308,7 +317,9 @@ export async function runAgentLoop(
         context.markDelivered(item.record.resultId!);
       } else {
         item.record.contextDelivery = "paged";
-        item.record.contextMessage = String(message.content);
+        item.record.contextMessage = String(message.content).split("\n")[0];
+        const range = delivered[i].range;
+        if (range) context.markResultRange(range.id, range.start, range.end);
       }
       context.append(message);
     }

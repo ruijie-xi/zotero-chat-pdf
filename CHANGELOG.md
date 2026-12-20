@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.5
+
+- Return compact, ranked discovery pages with stable cursors. Remove reverse substring matches and support explicit author, field and match filters. Preserve complete records and exact Unicode text through bounded continuations.
+- Read an unambiguous Zotero attachment directly by `source_id` from MCP. Keep optional source pinning, native mention scopes and original image inspection.
+- Pair individual MCP servers in ChatPDF settings. Grant a fixed library, collection tree or item selection, restrict optional tools and revoke a credential independently. Unpaired writes require review by default.
+- Return pending reviews immediately and check the outcome with `change_zotero_library` in `status` mode. Preserve scoped transaction checks, idempotent receipts and undo. Update the companion transport to 0.1.1 and reconnect to refresh the catalog.
+- Support plural selection APIs on Zotero 10 and update locked dependencies for the release audit.
+
 ## 0.10.4
 
 - Resolve standalone PDFs by DOI, ISBN, PMID, arXiv ID, ADS bibcode or article link with Zotero's native lookup. Check the first page and same-library matches before creating a parent or attaching the existing PDF to a matching record.

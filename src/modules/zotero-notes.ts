@@ -72,7 +72,7 @@ export async function searchZoteroNotes(args: Record<string, unknown>, signal?: 
     }
   }
   candidates.sort((a, b) => `${a.libraryID}:${a.key}`.localeCompare(`${b.libraryID}:${b.key}`));
-  const fingerprint = contextFingerprint([query, libraryID, args.collection_key, args.recursive, args.item_key, args.tag, snippet,
+  const fingerprint = contextFingerprint(["bounded-passages-v1", query, libraryID, args.collection_key, args.recursive, args.item_key, args.tag, snippet,
     candidates.map(note => [note.libraryID, note.key, note.dateModified])]);
   const cursor = args.cursor ? JSON.parse(String(args.cursor)) : { fingerprint, index: 0, match: 0 };
   if (cursor.fingerprint !== fingerprint || !Number.isSafeInteger(cursor.index) || cursor.index < 0 || cursor.index > candidates.length

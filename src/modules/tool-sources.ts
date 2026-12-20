@@ -7,7 +7,7 @@ export function toolResultSourceIds(name: string, args: Record<string, unknown>,
   const documentTools = new Set(["resolve_pdf_parent", "list_images", "read_image", "read_pdf_text", "read_pdf_page", "inspect_pdf_page", "locate_pdf_content", "get_document_status"]);
   if (name === "list_sources") return [...context.turnScope];
   if (!documentTools.has(name)) return [];
-  const identifier = String(args.source_id || args.key || args.source_key || "");
+  const identifier = String(context.resolvedSourceId || args.source_id || args.key || args.pdf_key || args.source_key || "");
   const source = identifier ? context.session.getSource(identifier) : undefined;
   return source ? [source.id] : [];
 }

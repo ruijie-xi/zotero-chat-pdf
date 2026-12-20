@@ -157,7 +157,7 @@ describe("cross-chat history retrieval", () => {
     const native = await executeTool("search_chat_history", { query: "能量" }, context);
     const call = (name: string, args: unknown) => callChannelTool({ client_id: "history-client-123456", request_id: "history-request-12345", name, arguments: args });
     const external = await call("search_chat_history", { query: "能量" });
-    expect(external.content[0]).toMatchObject({ text: native + "\n[Stored result: result-1]" });
+    expect(external.content[0]).toMatchObject({ text: native.split("\n\n[Tool result metadata:")[0] });
     await deleteSession("shared");
     expect((await call("read_tool_result", { result_id: "result-1" })).isError).toBe(true);
     setToolEnabled("search_chat_history", false);

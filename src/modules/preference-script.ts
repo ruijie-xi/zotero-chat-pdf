@@ -1,3 +1,4 @@
+import { initMcpSettings } from "./mcp-settings";
 import { applyModelProfile, loadModelProfiles, modelProfilePreferences, saveModelProfiles, updateActiveProfileApiKey, MODEL_BUDGET_FIELDS } from "./model-profile";
 import { resolveModelCapabilities } from "./model-capabilities";
 import type { ModelProfile } from "./model-profile";
@@ -104,6 +105,7 @@ function initSettingsLayout(): void {
     const element = document.querySelector(`#zotero-prefpane-${ADDON_REF}-${key}`);
     bind(key, element?.localName === "menulist" ? "command" : "change", updateSettingsSummary);
   }
+  initMcpSettings(document.getElementById(`zotero-prefpane-${ADDON_REF}-mcpClients`) as HTMLElement | null);
   initToolSwitches(); refreshTranscriptionProfiles(); updateSettingsSummary();
 }
 

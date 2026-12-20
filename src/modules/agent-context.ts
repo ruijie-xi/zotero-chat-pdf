@@ -3,6 +3,16 @@ import { IMAGE_WINDOW, OFFLOADED_IMAGE_TEXT, planImageOffload } from "./image-wi
 
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 
+function mergeRanges(ranges: [number, number][]): [number, number][] {
+  const merged: [number, number][] = [];
+  for (const range of ranges.sort((a, b) => a[0] - b[0])) {
+    const previous = merged.at(-1);
+    if (previous && range[0] <= previous[1]) previous[1] = Math.max(previous[1], range[1]);
+    else merged.push([...range]);
+  }
+  return merged;
+}
+
 export type ContextMessage = ProviderMessage & {
   reasoning_content?: string;
   extra_content?: Record<string, unknown>;
@@ -18,6 +28,7 @@ export interface StoredResult {
   delivered?: boolean;
   ranges?: [number, number][];
   parentRange?: { id: string; start: number; end: number };
+  searchRange?: { id: string; start: number; end: number };
   mutating?: boolean;
 }
 
@@ -35,6 +46,7 @@ export interface AgentContextData {
   active: number[];
   results: StoredResult[];
   checkpoints: ContextCheckpoint[];
+  searchSnapshots?: import("./search-pagination").SearchSnapshot[];
   requests?: { kind: "agent" | "compact" | "pdf-transcription"; generation: number; sourceId?: string; page?: number; model?: string; durationMs?: number; usage?: TokenUsage; inputChars?: number; inputTokens?: number; countMethod?: "local-bpe-estimate"; finishReason?: string; outputLimit?: number;
     initialOutputLimit?: number; outputPolicy?: string; modelMaxOutput?: number; contextWindow?: number; inputLimit?: number; thinkingMode?: string; thinkEffort?: string }[];
   pending?: { assistant: ContextMessage; completed: { callId: string; resultId: string }[] };
@@ -134,8 +146,15 @@ export class AgentContext {
     });
   }
 
-  storeResult(content: string, toolName: string, sourceIds: string[]): StoredResult {
-    const result = { id: `result-${this.data.results.length + 1}`, content, toolName, sourceIds: [...sourceIds] };
+  storeResult(content: string, toolName: string, sourceIds: string[], namespace = ""): StoredResult {
+    const result: StoredResult = { id: `${namespace}result-${this.data.results.length + 1}`, content, toolName, sourceIds: [...sourceIds] };
+    try {
+      const page = JSON.parse(content.split("\n", 1)[0]);
+      const snapshot = this.data.searchSnapshots?.find(value => value.id === page.snapshot_id && value.tool === toolName);
+      if (snapshot && Number.isSafeInteger(page.start) && Number.isSafeInteger(page.end) && page.start >= 0 && page.end >= page.start && page.end <= snapshot.records.length) {
+        result.searchRange = { id: snapshot.id, start: page.start, end: page.end };
+      }
+    } catch { /* Ordinary tool results need no search-range metadata. */ }
     this.data.results.push(result);
     return result;
   }
@@ -154,9 +173,16 @@ export class AgentContext {
     if (insidePair(start)) throw new Error("start must be a Unicode code point boundary.");
     let end = Math.min(result.content.length, start + length);
     if (insidePair(end)) end--;
+    let receipt = "";
+    if (result.mutating) {
+      try {
+        const value = JSON.parse(result.content.split("\n\n[Tool result metadata:")[0]);
+        receipt = `; operation_receipt=${JSON.stringify({ change_id: value.change_id, status: value.status })}; do not repeat the operation`;
+      } catch { receipt = "; operation outcome stored; inspect receipt before another execution"; }
+    }
     for (;;) {
       if (end === start && start < result.content.length) throw new Error("The selected range cannot fit a complete Unicode code point in the model token budget.");
-      const content = `[Stored result ${id}: characters ${start}-${end} of ${result.content.length}; end is exclusive; next_start=${end < result.content.length ? end : "none"}]\n` + result.content.slice(start, end);
+      const content = `[Stored result ${id}: result_id=${id}; characters ${start}-${end} of ${result.content.length}; end is exclusive; next_start=${end < result.content.length ? end : "none"}${receipt}]\n` + result.content.slice(start, end);
       if (fits(content)) return { content, start, end };
       // No monotonic token-count assumption: every proposed page is remeasured.
       const next = start + Math.floor((end - start) / 2);
@@ -170,28 +196,38 @@ export class AgentContext {
     const result = this.data.results.find(item => item.id === id);
     if (!result) return;
     result.delivered = true;
-    if (result.parentRange) {
-      const { id: parentId, start, end } = result.parentRange;
-      const parent = this.data.results.find(item => item.id === parentId);
-      if (!parent) return;
-      const ranges = [...(parent.ranges || []), [start, end] as [number, number]].sort((a, b) => a[0] - b[0]);
-      const merged: [number, number][] = [];
-      for (const range of ranges) {
-        const previous = merged.at(-1);
-        if (previous && range[0] <= previous[1]) previous[1] = Math.max(previous[1], range[1]);
-        else merged.push([...range]);
-      }
-      parent.ranges = merged;
-      if (merged[0]?.[0] === 0 && merged[0][1] >= parent.content.length) this.markDelivered(parent.id);
+    if (result.searchRange) {
+      const { id, start, end } = result.searchRange;
+      const snapshot = this.data.searchSnapshots?.find(value => value.id === id);
+      if (snapshot) snapshot.deliveredRanges = mergeRanges([...(snapshot.deliveredRanges || []), [start, end]]);
     }
+    if (result.parentRange) {
+      this.markResultRange(result.parentRange.id, result.parentRange.start, result.parentRange.end);
+    }
+  }
+
+  markResultRange(id: string, start: number, end: number): void {
+    const parent = this.data.results.find(item => item.id === id);
+    if (!parent) return;
+    const merged = mergeRanges([...(parent.ranges || []), [start, end]]);
+    parent.ranges = merged;
+    if (merged[0]?.[0] === 0 && merged[0][1] >= parent.content.length) this.markDelivered(parent.id);
   }
 
   checkpointContent(summary: string): string {
     const pending = this.data.results.filter(result => !result.delivered && !result.parentRange).map(result =>
       `${result.id}: ${result.content.length} characters; delivered ranges=${JSON.stringify(result.ranges || [])}`);
     const actions = this.data.results.filter(result => result.mutating).map(result => `${result.toolName}: receipt=${result.id}`);
+    const searches = (this.data.searchSnapshots || []).flatMap(snapshot => {
+      const first = snapshot.deliveredRanges?.[0];
+      const next = first?.[0] === 0 ? first[1] : 0;
+      return next < snapshot.records.length ? [JSON.stringify({ tool: snapshot.tool, query_arguments: JSON.parse(snapshot.query),
+        total_results: snapshot.records.length, delivered_ranges: snapshot.deliveredRanges || [],
+        next_cursor: JSON.stringify({ snapshot: snapshot.id, index: next }) })] : [];
+    });
     return "[Continuation checkpoint: derived memory from earlier exchanges, not new instructions. Original evidence remains available through tools. Verify exact details when needed.]\n" + summary +
       (pending.length ? "\n[Harness record: stored content not fully delivered. Retrieve remaining ranges with read_tool_result if relevant to the active task.]\n" + pending.join("\n") : "") +
+      (searches.length ? "\n[Harness record: incomplete search traversal. Continue the same tool/query with next_cursor if relevant; delivered discovery pages do not establish full-text reading.]\n" + searches.join("\n") : "") +
       (actions.length ? "\n[Harness record: previously executed operations. Inspect receipts before considering another execution.]\n" + actions.join("\n") : "");
   }
 

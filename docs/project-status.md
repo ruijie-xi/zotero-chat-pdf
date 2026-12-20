@@ -1,5 +1,9 @@
 # Project status and MCP compatibility
 
+## v0.10.5 MCP update (2026-12-20)
+
+The matching adapter is 0.1.1 and uses protocol 2. See [shared tools](shared-tools.md) for direct document access, bounded result delivery, optional server pairing, effective library permissions and asynchronous review receipts. Changes to the external grant do not change native chat permissions. Earlier installation and test records below are historical.
+
 ## v0.10.2 release scope (2026-10-24)
 
 The user authorized a patch release containing saved-chat retrieval, static drawings, current-chat find, model/profile reliability fixes and the reviewed test cleanup. PDF transcription code and existing Markdown caches remain unchanged. Historical installation records below describe development packages and retain their original validation boundaries.

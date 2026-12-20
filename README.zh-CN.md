@@ -96,9 +96,11 @@ Agent 可以通过 `locate_pdf_content` 按原文片段、定理标题、公式�
 
 ## 本地 MCP 集成
 
-ChatPDF 原生 Agent 与配套 [Zotero MCP](https://github.com/ruijie-xi/zotero-mcp) 共用 Zotero 内的一套工具定义和执行逻辑。25 个工具默认全部开启，可在 **设置 → 可用工具** 中逐项关闭或开启；两端同时生效，旧连接调用已禁用工具也会被拒绝。文库修改继续遵守聊天窗口的权限和逐批确认。
+ChatPDF 和配套 [Zotero MCP](https://github.com/ruijie-xi/zotero-mcp) 共用 Zotero 内的工具定义和执行逻辑。**可用工具**中的全局开关对两端生效。升级配套服务至 0.1.1 后重连，支持标准 MCP 的 stdio 和本机 Streamable HTTP 两种传输。
 
-MCP 通过 `POST /chatpdf/v2`（严格协议版本 2）转发工具发现、参数和文本/图片结果，不再自行读取文库数据库、转换缓存或另写搜索逻辑。`read_pdf_page` 返回按需转录并缓存的 Markdown，`inspect_pdf_page` 将 PDF 原页作为 MCP 图片内容返回。每个 MCP 会话保留独立的文献范围和结果历史，阅读前使用 `add_zotero_item_to_session` 加入文献。
+外部文库检索默认每页 10 条，按 `next_cursor` 翻页。将返回的 `source_id` 直接交给文档工具即可，`add_zotero_item_to_session` 仅在需要固定来源时使用。超长文本按 `result_id` 和 `next_start` 续读，原页图片单独交付。
+
+在 **设置 → ChatPDF → 外部 MCP 客户端** 为每个受信任的服务单独配对。可以固定当前文献库、集合树或选中条目，再把一次性显示的凭据写入该服务的环境变量 `ZOTERO_MCP_TOKEN`。未配对的写入默认每批审阅。需要限制未配对的读取时，选择仅允许配对客户端。收到 `pending_review` 后，在面板处理，再用 `change_zotero_library` 的 `status` 模式查询结果。
 
 插件和 MCP 必须同时使用协议 2 的匹配构建。旧 v1 桥接及旧转换/文档工具名称不再支持；外部客户端缓存了工具列表时，需要重连或重启。这不包含加载任意第三方 MCP 服务器的功能。详见 [共享工具通道](docs/shared-tools.md) 和 [项目状态](docs/project-status.md)。
 

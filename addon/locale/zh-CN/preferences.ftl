@@ -89,3 +89,18 @@ pref-library-edit-hint = 文献库修改权限可在聊天窗口的消息输入�
 
 pref-pdf-transcription-profile = PDF 转录模型
 pref-pdf-transcription-help = 默认跟随当前聊天模型，也可选择已保存的视觉模型配置。转录使用独立请求并关闭思考，按页缓存；agent 仍可查看原图进行仔细复查。
+
+pref-tool-output-hint = 工具文字按本地估算的 token 数分页，完整结果可继续读取。小窗口模型会自动降低交付额度。这是全局设置，不随模型配置切换。
+pref-tool-result-limit = 单个工具结果的 token 上限
+pref-tool-batch-limit = 每批工具结果的 token 总上限
+
+pref-mcp-title = 外部 MCP 客户端
+pref-mcp-help = 每个受信任的本地 MCP 服务使用独立凭据。保存固定写入范围前，请在 Zotero 主窗口选择目标。已启用的读取工具可跨库读取。请妥善保管凭据。
+pref-mcp-default = 未配对的客户端
+pref-mcp-ask =
+    .label = 每批审阅
+pref-mcp-readonly =
+    .label = 只读
+pref-mcp-paired =
+    .label = 必须配对
+pref-mcp-bytes = 每次 MCP 文本结果的字节上限

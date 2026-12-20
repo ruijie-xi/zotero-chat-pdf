@@ -1,3 +1,4 @@
+import { AgentContext } from "../src/modules/agent-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerChatPdfBridge, unregisterChatPdfBridge } from "../src/modules/chatpdf-bridge";
 import { ChatSession } from "../src/modules/chat-session";
@@ -39,11 +40,19 @@ describe("shared Zotero tool channel", () => {
   it("executes the same native tool and stores its complete result for subsequent reads", async () => {
     const session = new ChatSession();
     const native = await executeTool("list_sources", {}, { session, turnScope: new Set(), requestId: "r", windowId: "w" });
+    const store = vi.spyOn(AgentContext.prototype, "storeResult");
     const result = (await toolCall("list_sources")).body.result;
-    expect(result).toEqual({ content: [{ type: "text", text: `${native}\n[Stored result: result-1]` }], isError: false });
-    const reread = (await toolCall("read_tool_result", { result_id: "result-1" })).body.result;
+    const result_id = store.mock.results[0].value.id;
+    store.mockRestore();
+    expect(native).toContain("No sources");
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.content[0].text)).toEqual({ sources: [] });
+    const reread = (await toolCall("read_tool_result", { result_id })).body.result;
+    await call("session.close", { client_id: "client-1234567890" });
+    await toolCall("list_sources");
+    expect((await toolCall("read_tool_result", { result_id })).body.result.isError).toBe(true);
     expect(reread.isError).toBe(false);
-    expect(reread.content[0].text).toContain(native);
+    expect(JSON.parse(reread.content[0].text)).toMatchObject({ text: result.content[0].text, next_start: null });
   });
   it("retires App resources and rejects interactive tool inputs", async () => {
     expect((await call("resources.list")).body.result.resources).toEqual([]);

@@ -1,3 +1,6 @@
+import { queueReview, reviewStatus } from "./mcp-review";
+import { digestToken } from "./mcp-policy";
+import { pageSearchRecords } from "./search-pagination";
 import type { ToolExecutionContext } from "./tools";
 import { getItemByKey } from "./zotero-items";
 import { resolvePdfParent } from "./pdf-parent-resolver";
@@ -8,7 +11,7 @@ import { checkImageSize } from "./image-input";
 import { contextFingerprint } from "./agent-context";
 import { atomicWriteJson, withStorageLock } from "../utils/atomic-storage";
 import { getCacheDir } from "../utils/cache-dir";
-import { applyLibraryChanges, listLibraryChanges, planLibraryChanges, summarizeLibraryChange, LibraryAction } from "./library-changes";
+import { applyLibraryChanges, describeLibraryAccess, editDecision, type LibraryChangeSet, listLibraryChanges, planLibraryChanges, summarizeLibraryChange, LibraryAction } from "./library-changes";
 import { throwIfAborted } from "../utils/abort";
 import { pdfCitation } from "./source-citation";
 import { readPdfMarkdown, type PdfMarkdownOptions } from "./pdf-markdown";
@@ -33,7 +36,10 @@ export async function executeResearchTool(name: string, args: Record<string, unk
   throwIfAborted(context.signal);
   if (name === "search_pdf_text") return json(await searchPdfText(args as unknown as PdfSearchOptions, context.signal));
   if (name === "search_zotero_notes") return json(await searchZoteroNotes(args, context.signal));
-  if (name === "change_zotero_library") return json(await changeLibrary(args, context));
+  if (name === "change_zotero_library") {
+    const value = await changeLibrary(args, context);
+    return typeof value === "string" ? value : json(value);
+  }
   if (name === "read_zotero_notes") {
     return json(await readZoteroNotes(args, context.signal));
   }
@@ -98,48 +104,103 @@ export async function executeResearchTool(name: string, args: Record<string, unk
   }
   const record = await readPdfText(attachment, context.signal, true);
   assertCurrent();
-  const from = args.start_page === undefined ? 1 : Number(args.start_page), to = args.end_page === undefined ? record.pageCount : Number(args.end_page);
+  if (args.all_pages && (args.start_page !== undefined || args.end_page !== undefined)) throw new Error("Choose all_pages or a page range.");
+  const from = args.start_page === undefined ? 1 : Number(args.start_page);
+  const to = args.end_page !== undefined ? Number(args.end_page) :
+    context.external && args.source_id !== undefined && !args.all_pages ? Math.min(record.pageCount, from + 1) : record.pageCount;
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from || to > record.pageCount) throw new Error("Use an inclusive page range within the PDF page count.");
-  return json({ source_id: src.id, representation: "pdf-text", digest: record.digest, page_count: record.pageCount,
+  return json({ source_id: src.id, representation: "pdf-text", digest: record.digest, page_count: record.pageCount, next_page: to < record.pageCount ? to + 1 : null,
     pages: record.pages.filter(page => page.page! >= from && page.page! <= to).map(page => ({ ...page, citation: pdfCitation(attachment, page.page!) })),
     note: "Extracted text for search and navigation. Prefer read_pdf_page Markdown for reading and summaries; use inspect_pdf_page for original-image review. Extraction may lose formulas and layout. Identify the evidence limitation when relying on extracted text." });
 }
 
-async function changeLibrary(args: Record<string, unknown>, context: ToolExecutionContext): Promise<Record<string, unknown>> {
+function receipt(plan: LibraryChangeSet, full: boolean) {
+  const review = reviewStatus(plan.id);
+  const active = review?.undo ? plan.status === "applied" : plan.status === "preview" || plan.status === "prepared";
+  return { ...(full ? summarizeLibraryChange(plan) : { change_id: plan.id, status: plan.status }),
+    change_count: plan.changes.length, persisted_status: plan.status, ...(active ? review : {}) };
+}
+
+async function changeLibrary(args: Record<string, unknown>, context: ToolExecutionContext) {
   const mode = String(args.mode || "apply");
-  if (!["preview", "apply", "list", "undo"].includes(mode)) throw new Error("Invalid change mode.");
-  if (mode === "list") return { changes: (await listLibraryChanges()).map(summarizeLibraryChange) };
-  const records = await listLibraryChanges();
+  const external = context.external;
+  const owner = external?.principal;
+  const access = context.libraryAccess;
+  if (mode === "access") {
+    return { ...(access ? describeLibraryAccess(access) : { mode: "readonly" }), paired: !!external?.client,
+      allow_unverified_title: !!external?.client?.allowUnverified, review_channel: external ? "asynchronous" : "panel" };
+  }
+  const ownedChanges = async () => (await listLibraryChanges()).filter(plan => plan.owner === owner);
+  if (mode === "list") {
+    return pageSearchRecords("change_zotero_library", { ...args, page_size: args.page_size ?? 10 }, context, async () => ({
+      heading: "Recent library changes", records: (await ownedChanges()).reverse().map(plan => ({
+        brief: json(receipt(plan, false)), full: json(receipt(plan, true)),
+      })),
+    }));
+  }
   const actions = args.actions as (LibraryAction & { expected_revision?: string })[];
   if (args.change_id && args.actions) throw new Error("Use change_id to apply a saved preview, or actions to plan a new change; do not combine them.");
-  const id = args.change_id ? String(args.change_id) : `change:${context.session.id}:${String(args.operation_id || `${context.requestId}:${contextFingerprint(actions)}`)}`;
-  let plan = records.find(record => record.id === id);
-  if (plan?.actionHash && args.actions && plan.actionHash !== contextFingerprint(actions)) throw new Error("operation_id is already used for different actions. Use a new operation_id.");
+  if (!args.change_id && !args.operation_id && !actions?.length) throw new Error("Provide actions, change_id or operation_id.");
+  const operation = String(args.operation_id || context.requestId);
+  const id = args.change_id ? String(args.change_id) : external ? "change:" + await digestToken(json([owner, operation]))
+    : `change:${context.session.id}:${String(args.operation_id || `${context.requestId}:${contextFingerprint(actions)}`)}`;
+  let plan = (await ownedChanges()).find(record => record.id === id);
+  if (mode === "status") {
+    if (!plan) throw new Error("Unknown change_id or operation_id for this client.");
+    return receipt(plan, args.detail === "full");
+  }
+  const actionHash = !actions ? undefined : external ? await digestToken(JSON.stringify(actions, (_key, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)) : contextFingerprint(actions);
+  if (plan?.actionHash && args.actions && plan.actionHash !== actionHash) throw new Error("operation_id is already used for different actions. Use a new operation_id.");
   if (!plan) {
-    if (args.change_id || mode === "undo") throw new Error("Unknown change_id.");
+    if (args.change_id || mode === "undo" || !actions?.length) throw new Error("Unknown change_id.");
     for (const action of actions || []) if (action.action === "update_note") {
       const note = getItemByKey(String(action.note_key || ""), action.library_id);
       if (!action.expected_revision || !note?.isNote() || contextFingerprint(note.getNote()) !== action.expected_revision) throw new Error("Note revision missing or changed. Read the note before updating it.");
     }
     const parents = actions?.some(a => a.action === "create_pdf_parent" || a.action === "attach_pdf_to_parent");
     plan = parents ? { id, status: "preview", changes: planPdfParents(actions, context) } : planLibraryChanges(actions);
-    plan.id = id; plan.actionHash = contextFingerprint(actions);
+    plan.id = id; plan.actionHash = actionHash;
+    if (owner) plan.owner = owner;
     // Persist preview once so applying it cannot silently re-plan against changed user data.
     const path = PathUtils.join(getCacheDir(), "library-changes.json");
-    const prepared = plan;
+    const pending = plan;
     await withStorageLock(path, async () => {
       const latest = await listLibraryChanges();
-      if (!latest.some(record => record.id === id)) { latest.push(prepared); await atomicWriteJson(path, latest); }
+      if (!latest.some(record => record.id === id)) { latest.push(pending); await atomicWriteJson(path, latest); }
     });
     plan = (await listLibraryChanges()).find(record => record.id === id)!;
+    if (plan.owner !== owner || plan.actionHash !== actionHash) throw new Error("Conflicting operation_id. Inspect its status.");
   }
   const prepared = plan;
-  const checkSources = () => assertParentScope(prepared, context, mode === "undo");
-  checkSources();
-  if (mode !== "preview") {
-    if (!context.libraryAccess) throw new Error("Library edit scope is unavailable outside an active panel turn.");
-    plan = await applyLibraryChanges(plan, context.libraryAccess, context.approveLibraryChanges, context.signal, mode === "undo", checkSources);
-    if (refreshParentSources(context.session, plan)) refreshPanelParents(plan);
+  const undo = mode === "undo";
+  if (external && ((prepared.status === "applied" && !undo) || prepared.status === "undone")) {
+    return receipt(prepared, args.detail === "full");
   }
-  return summarizeLibraryChange(plan);
+  const checkSources = () => assertParentScope(prepared, context, undo);
+  checkSources();
+  if (!access && mode !== "preview") throw new Error("Library edit scope is unavailable.");
+  const decision = access && editDecision(prepared, access, undo, external);
+  const commit = async (signal: AbortSignal | undefined, reviewed = false) => {
+    const result = await applyLibraryChanges(prepared, access!, reviewed ? async () => true : context.approveLibraryChanges,
+      signal, undo, checkSources, external);
+    if (refreshParentSources(context.session, result)) refreshPanelParents(result);
+    return result;
+  };
+  if (external && decision) {
+    const info = { ...receipt(prepared, args.detail === "full" || mode === "preview"), ...decision };
+    const reviewing = reviewStatus(prepared.id);
+    if (mode === "preview" || (reviewing && (reviewing.status === "applying" || reviewing.status === "pending_review"
+      || (!args.change_id && reviewing.undo === undo)))) return info;
+    if (decision.review_required) {
+      const review = queueReview(prepared, context, undo, async signal => { await commit(signal, true); });
+      return { ...receipt(prepared, false), ...decision, ...review };
+    }
+    if (!decision.can_apply) return { ...info, status: "denied" };
+    const applied = await commit(context.signal);
+    return { ...receipt(applied, args.detail === "full"), ...decision };
+  }
+  if (mode !== "preview") plan = await commit(context.signal);
+  return { ...summarizeLibraryChange(plan), ...decision };
 }

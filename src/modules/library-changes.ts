@@ -1,3 +1,5 @@
+import { librarySelection } from "./library-selection";
+import type { ExternalAccess } from "./mcp-policy";
 import { atomicWriteJson, withStorageLock } from "../utils/atomic-storage";
 import { getCacheDir } from "../utils/cache-dir";
 import { getPref } from "../utils/prefs";
@@ -18,7 +20,7 @@ export interface LibraryAction {
 }
 export interface Snapshot { kind: "item" | "collection"; libraryID: number; key: string; title: string; data: Record<string, any>; }
 export interface Change { before: Snapshot | null; after: Snapshot | null; }
-export interface LibraryChangeSet { id: string; actionHash?: string; status: "preview" | "prepared" | "applied" | "undone" | "failed"; changes: Change[]; }
+export interface LibraryChangeSet { owner?: string; id: string; actionHash?: string; status: "preview" | "prepared" | "applied" | "undone" | "failed"; changes: Change[]; }
 const journalPath = () => PathUtils.join(getCacheDir(), "library-changes.json");
 const identity = (obj: { libraryID: number; key: string }) => `${obj.libraryID}:${obj.key}`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -70,11 +72,9 @@ function inScope(change: Change, access: LibraryAccess, undo: boolean): boolean 
   }
   return true;
 }
-export function captureLibraryAccess(win: Window): LibraryAccess {
-  const mode = (getPref("agentLibraryEditMode") || "ask") as LibraryEditMode;
+export function captureLibraryAccess(win: Window, mode = (getPref("agentLibraryEditMode") || "ask") as LibraryEditMode): LibraryAccess {
   const pane = (win as any).ZoteroPane;
-  const collection = pane?.getSelectedCollection?.();
-  const libraryID = pane?.getSelectedLibraryID?.() || collection?.libraryID;
+  const { libraryID, collection } = librarySelection(pane);
   const selected = (pane?.getSelectedItems?.() || []).map((item: any) => item.parentItem || item);
   const collections = mode === "collection" && collection ? [collection.key, ...collection.getDescendents(false, "collection").map((child: any) => child.key)] : [];
   return { mode: ["ask", "readonly", "selected", "collection", "library"].includes(mode) ? mode : "ask", libraryID,
@@ -298,20 +298,34 @@ async function refreshCollectionTrees(): Promise<void> {
   }
 }
 
+export function editDecision(plan: LibraryChangeSet, access: LibraryAccess, undo: boolean, external?: ExternalAccess) {
+  external?.assertCurrent();
+  const mode = external ? access.mode : getPref("agentLibraryEditMode") || "ask";
+  const denied = mode === "readonly" || access.mode === "readonly" ? "Library edits are disabled by the read-only permission."
+    : !plan.changes.every(change => inScope(change, access, undo)) ? "Change is outside the library edit scope selected for this turn."
+      : undefined;
+  const flagged = undo ? [] : plan.changes.filter(change => {
+    const spec = binding(change);
+    return spec?.reviewReason && !(external?.client?.allowUnverified && spec.uniqueIdentifier && spec.reviewReason === "Title not verified on PDF page 1");
+  });
+  const review = !denied && (access.mode === "ask" || mode !== access.mode || flagged.length > 0);
+  return { can_apply: !denied && !review, review_required: review,
+    reason: denied || (review ? (flagged.length ? binding(flagged[0])?.reviewReason : undefined) || "Review this batch in ChatPDF." : undefined),
+    review_items: flagged.map(change => identity(targetOf(change))) };
+}
+
 /** All authorization comes from the UI/captured access; tool arguments cannot grant permission. */
 export async function applyLibraryChanges(plan: LibraryChangeSet, access: LibraryAccess,
   approve?: (plan: LibraryChangeSet, undo?: boolean) => Promise<boolean>, signal?: AbortSignal, undo = false,
-  checkSources?: () => void): Promise<LibraryChangeSet> {
+  checkSources?: () => void, external?: ExternalAccess): Promise<LibraryChangeSet> {
   throwIfAborted(signal);
-  if (!plan.changes.length) return { ...plan, status: undo ? "undone" : "applied" };
   const previous = (await journal()).find(record => record.id === plan.id);
   if (!undo && previous?.status === "applied" || undo && previous?.status === "undone") return previous!;
-  if (getPref("agentLibraryEditMode") === "readonly" || access.mode === "readonly") throw new Error("Library edits are disabled by the chat window's read-only permission.");
-  if (!plan.changes.every(change => inScope(change, access, undo))) throw new Error("Change is outside the library edit scope selected for this turn.");
+  const decision = editDecision(plan, access, undo, external);
+  if (!decision.can_apply && !decision.review_required) throw new Error(decision.reason);
   const parentChanges = plan.changes.filter(binding);
   let approved = false;
-  if (access.mode === "ask" || (getPref("agentLibraryEditMode") || "ask") !== access.mode
-    || (!undo && parentChanges.some(change => binding(change)?.reviewReason))) {
+  if (decision.review_required) {
     if (!approve || !await approve(plan, undo)) throw new Error("Library changes were not approved.");
     approved = true;
   }
@@ -320,6 +334,11 @@ export async function applyLibraryChanges(plan: LibraryChangeSet, access: Librar
     checkSources?.();
     if (!undo && parentChanges.length && !isToolEnabled("resolve_pdf_parent")) throw new Error("Parent lookup was disabled.");
     if (!isToolEnabled("change_zotero_library")) throw new Error("The library changes tool was disabled.");
+    if (external) {
+      external.assertCurrent();
+      if (plan.owner !== external.principal) throw new Error("Change belongs to another MCP client.");
+      return;
+    }
     const mode = getPref("agentLibraryEditMode") || "ask";
     if (mode === "readonly" || !approved && mode !== access.mode) throw new Error("Library edit permission changed or was revoked. Review a new request.");
   };
@@ -327,6 +346,7 @@ export async function applyLibraryChanges(plan: LibraryChangeSet, access: Librar
   return withStorageLock(journalPath(), async () => {
     const records = await journal();
     const existing = records.find(record => record.id === plan.id);
+    if (existing && (existing.owner !== plan.owner || existing.actionHash !== plan.actionHash)) throw new Error("The stored operation changed.");
     if (!undo && existing?.status === "applied" || undo && existing?.status === "undone") return existing!;
     checkPermission();
     if (!undo && existing?.status === "undone") throw new Error("This change was already undone. Use a new operation_id for a new operation.");
@@ -343,6 +363,11 @@ export async function applyLibraryChanges(plan: LibraryChangeSet, access: Librar
     if (!existing) records.push(receipt);
     if (!undo) receipt.status = "prepared";
     await atomicWriteJson(journalPath(), records); // Durable receipt before any side effects.
+    if (!plan.changes.length) {
+      receipt.status = undo ? "undone" : "applied";
+      await atomicWriteJson(journalPath(), records);
+      return receipt;
+    }
     let committed = false;
     try {
       await Zotero.DB.executeTransaction(async () => {

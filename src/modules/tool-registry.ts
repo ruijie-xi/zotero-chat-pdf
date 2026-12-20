@@ -1,3 +1,4 @@
+import { sourceTools } from "./document-access";
 import type { Tool } from "./llm-client";
 import { disabledToolNames } from "./tool-settings";
 import { IMAGE_INPUT_HELP } from "./image-input";
@@ -5,6 +6,11 @@ import { DEFAULT_WEB_MAX_BYTES, HARD_WEB_MAX_BYTES } from "./safe-web-client";
 const integer = { type: "integer", minimum: 1 };
 const positive = integer;
 const text = { type: "string" };
+const searchPageProperties = {
+  cursor: { ...text, description: "Continuation cursor from this search. Keep the original query/filter arguments; detail and page_size may change. Results use the same stored snapshot." },
+  page_size: { ...integer, description: "Default 10 external or 20 native. Maximum records on this page; the configured token limit may return fewer. Follow next_cursor for all results." },
+  detail: { type: "string", enum: ["brief", "full"], default: "brief", description: "brief returns exact matching excerpts; full returns complete record fields, paged if necessary." },
+};
 const definition = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): Tool =>
   ({ type: "function", function: { name, description, parameters: { type: "object", additionalProperties: false, properties, required } } });
 
@@ -14,6 +20,7 @@ export interface ToolMetadata {
   network: boolean;
   costly: boolean;
   requiresImageInput?: boolean;
+  writesLibrary?: boolean;
 }
 
 const TOOL_METADATA: Record<string, ToolMetadata> = {
@@ -36,7 +43,7 @@ const TOOL_METADATA: Record<string, ToolMetadata> = {
   read_zotero_notes: { readOnly: true, mutatesSession: false, network: false, costly: false },
   search_zotero_notes: { readOnly: true, mutatesSession: false, network: false, costly: false },
   resolve_pdf_parent: { readOnly: true, mutatesSession: false, network: true, costly: false },
-  change_zotero_library: { readOnly: false, mutatesSession: true, network: false, costly: false },
+  change_zotero_library: { readOnly: false, mutatesSession: true, writesLibrary: true, network: false, costly: false },
   read_tool_result: { readOnly: true, mutatesSession: false, network: false, costly: false },
   list_images: { readOnly: true, mutatesSession: false, network: false, costly: false },
   read_image: { readOnly: true, mutatesSession: false, network: false, costly: false, requiresImageInput: true },
@@ -68,21 +75,21 @@ export const RESEARCH_TOOLS: Tool[] = [
     year_from: integer, year_to: integer, cursor: text,
     page_size: { ...integer, default: 20, description: "Maximum matching documents in documents mode, or merged passages in passages mode, returned by this call." },
     documents_per_call: { ...integer, default: 25, description: "Maximum PDFs whose text is inspected this call, including any resumed PDF. File metadata is checked separately for cursor validity." },
-    snippet_chars: { ...integer, default: 240, description: "Initial context window around a match; overlapping windows are merged without truncation." },
-    snippets_per_document: { ...integer, default: 2, description: "Representative passages per matching document in documents mode. Full passages remain available through mode=passages." },
+    snippet_chars: { ...integer, default: 240, description: "Context window around a match; overlapping windows merge only while bounded. Every occurrence remains available across passages." },
+    snippets_per_document: { ...integer, default: 2, description: "Representative bounded passages per matching document. Every occurrence remains available through mode=passages." },
   }, ["query"]),
-  definition("get_document_status", "Inspect local PDF availability and text-index coverage for a session source, without extracting or rendering it.", { key: text }, ["key"]),
-  definition("locate_pdf_content", "Locate a literal phrase, theorem heading, equation number or caption in a session PDF and return all matching contexts, one-based pages, PDF text-item rectangles, normalized crop regions and clickable citations. Local text only; no model call, OCR or semantic search. Matching ignores case and normalizes whitespace, compatibility ligatures, soft hyphens and line-end hyphenation. Optional page avoids full-document text extraction; omit it to search all pages using the shared text cache. Only candidate pages need coordinate extraction, cached by file revision. Context includes up to 100 characters on each side; no match-count cap. Multiple matches are alternatives: select using context. A number/caption locates its text, not the whole equation/figure. Vertical or unusable geometry falls back to a page-only link. Empty text does not mean a blank page. Use returned page and region with inspect_pdf_page to verify details; copy citation unchanged into the answer. Region links highlight inside ChatPDF; external hosts may only open the page. Add the PDF to the session first.", {
+  definition("get_document_status", "Inspect local PDF availability and text-index coverage for a PDF, without extracting or rendering it.", { key: text }, ["key"]),
+  definition("locate_pdf_content", "Locate a literal phrase, theorem heading, equation number or caption in a session PDF and return all matching contexts, one-based pages, PDF text-item rectangles, normalized crop regions and clickable citations. Local text only; no model call, OCR or semantic search. Matching ignores case and normalizes whitespace, compatibility ligatures, soft hyphens and line-end hyphenation. Optional page avoids full-document text extraction; omit it to search all pages using the shared text cache. Only candidate pages need coordinate extraction, cached by file revision. Context includes up to 100 characters on each side; no match-count cap. Multiple matches are alternatives: select using context. A number/caption locates its text, not the whole equation/figure. Vertical or unusable geometry falls back to a page-only link. Empty text does not mean a blank page. Use returned page and region with inspect_pdf_page to verify details; copy citation unchanged into the answer. Region links highlight inside ChatPDF; external hosts may only open the page. MCP accepts source_id directly.", {
     key: text, query: { type: "string", minLength: 1 }, page: integer,
   }, ["key", "query"]),
-  definition("read_pdf_text", "Read page-mapped extracted PDF text for search, navigation or explicit text fallback. For substantive reading use read_pdf_page, which returns cached model-transcribed Markdown; for careful original-image review use inspect_pdf_page. Extraction may lose formulas and layout; identify this limitation. One-based PDF pages differ from printed labels. Omitted range reads all pages; returns citation links and a file digest.", { key: text, start_page: integer, end_page: integer }, ["key"]),
-  definition("read_pdf_page", "Default PDF reading tool: return faithful page-level Markdown and original PDF citations. Missing pages are transcribed on demand by a separate visual-model request with thinking disabled, then atomically cached per page. Cached pages require no model call; switching chat models does not invalidate them. Choose page, an ordered pages list, or start_page plus count (defaults 1 and 4; not a cap). Missing pages convert individually with two shared workers. Each page reports success or error independently. Markdown is model transcription, not certified correctness. Use inspect_pdf_page for careful verification of uncertain symbols, exact formulas, table values and figure details. refresh=true explicitly retranscribes only the requested pages. No original page images are delivered by this tool. First reads use the configured conversion model and incur its API usage.", {
+  definition("read_pdf_text", "Read page-mapped extracted PDF text for search, navigation or explicit text fallback. For substantive reading use read_pdf_page, which returns cached model-transcribed Markdown; for careful original-image review use inspect_pdf_page. Extraction may lose formulas and layout; identify this limitation. One-based PDF pages differ from printed labels. MCP source_id reads default to two pages. Legacy key reads preserve the original full range. Set all_pages=true for the whole text. Includes page citations, next_page and digest.", { key: text, all_pages: { type: "boolean" }, start_page: integer, end_page: integer }, ["key"]),
+  definition("read_pdf_page", "Default PDF reading tool: return faithful page-level Markdown and original PDF citations. Missing pages are transcribed on demand by a separate visual-model request with thinking disabled, then atomically cached per page. Cached pages require no model call; switching chat models does not invalidate them. Choose page, an ordered pages list, or start_page plus count (default 2 pages for MCP or 4 native). Missing pages convert individually with two shared workers. Each page reports success or error independently. Markdown is model transcription, not certified correctness. Use inspect_pdf_page for careful verification of uncertain symbols, exact formulas, table values and figure details. refresh=true explicitly retranscribes only the requested pages. No original page images are delivered by this tool. First reads use the configured conversion model and incur its API usage.", {
     key: text, page: integer, pages: { type: "array", minItems: 1, uniqueItems: true, items: integer },
-    start_page: { ...integer, default: 1 }, count: { ...integer, default: 4 }, refresh: { type: "boolean", default: false },
+    start_page: { ...integer, default: 1 }, count: integer, refresh: { type: "boolean", default: false },
   }, ["key"]),
-  definition("inspect_pdf_page", "Careful visual review of original PDF evidence. Use read_pdf_page for ordinary Markdown reading; call this tool to check uncertain transcription, key formulas, table values and figures. Deliver original page images directly to the chat model; this tool never overwrites Markdown caches. Choose page for one page, pages for an explicit ordered list, or start_page plus count (defaults 1 and 4). Four pages is a default, not a cap. Images stay separate with page labels and citations. Full pages default to 200 DPI for browsing. Before transcribing, checking or deriving an exact formula, read its region at high resolution; do not guess subscripts, exponents, signs or matrix entries from the overview. Use region with page: normalized top-left x/y/width/height, within [0,1]. Crops default to 600 DPI, freshly rendered from the PDF rather than enlarged overview pixels. Explicit dpi overrides either default (72-600). Returns actual dimensions/effective DPI and next_page; use a smaller region if fine detail remains unclear, and report unresolved ambiguity. Local adjacent-page prefetch is never uploaded unless requested. Explicit per-image limits: 10 MiB, 16 megapixels, 8192 pixels per side; no cumulative turn/call byte quota. Missing vision metadata never blocks this tool.", {
+  definition("inspect_pdf_page", "Careful visual review of original PDF evidence. Use read_pdf_page for ordinary Markdown reading; call this tool to check uncertain transcription, key formulas, table values and figures. Deliver original page images directly to the chat model; this tool never overwrites Markdown caches. Choose page for one page, pages for an explicit ordered list, or start_page plus count (default 2 pages for MCP or 4 native). Images stay separate with page labels and citations. Full pages default to 200 DPI for browsing. Before transcribing, checking or deriving an exact formula, read its region at high resolution; do not guess subscripts, exponents, signs or matrix entries from the overview. Use region with page: normalized top-left x/y/width/height, within [0,1]. Crops default to 600 DPI, freshly rendered from the PDF rather than enlarged overview pixels. Explicit dpi overrides either default (72-600). Returns actual dimensions/effective DPI and next_page; use a smaller region if fine detail remains unclear, and report unresolved ambiguity. Local adjacent-page prefetch is never uploaded unless requested. Explicit per-image limits: 10 MiB, 16 megapixels, 8192 pixels per side; no cumulative turn/call byte quota. Missing vision metadata never blocks this tool.", {
     key: text, page: integer, pages: { type: "array", minItems: 1, uniqueItems: true, items: integer },
-    start_page: { ...integer, default: 1 }, count: { ...integer, default: 4 },
+    start_page: { ...integer, default: 1 }, count: integer,
     dpi: { type: "integer", minimum: 72, maximum: 600, description: "Defaults to 200 for full-page browsing, 600 when region is provided. An explicit value overrides the default." },
     region: { type: "object", additionalProperties: false, required: ["x", "y", "width", "height"], properties: {
       x: { type: "number", minimum: 0, maximum: 1 }, y: { type: "number", minimum: 0, maximum: 1 },
@@ -94,11 +101,12 @@ export const RESEARCH_TOOLS: Tool[] = [
     query: text, library_id: integer, collection_key: text, recursive: { type: "boolean", default: false }, item_key: text, tag: text,
     cursor: text, page_size: { ...integer, default: 20 }, notes_per_call: { ...integer, default: 100 }, snippet_chars: { ...integer, default: 240 },
   }, ["query"]),
-  definition("resolve_pdf_parent", "Look up a standalone session PDF without saving. Reads local page 1. Supply a DOI, ISBN, PMID, arXiv ID, ADS bibcode or public article URL, or omit identifier to detect it. Uses Zotero translators, checks same-library duplicates and returns an exact action for change_zotero_library. If uncertain, check the title, authors and version before proceeding. For missing IDs use web_search with the title.", {
-    source_id: { ...text, description: "Exact libraryID:attachmentKey from list_sources" }, identifier: text,
+  definition("resolve_pdf_parent", "Look up a standalone PDF without saving. Reads local page 1. Supply a DOI, ISBN, PMID, arXiv ID, ADS bibcode or public article URL, or omit identifier to detect it. Uses Zotero translators, checks same-library duplicates and returns an exact action for change_zotero_library. If uncertain, check the title, authors and version before proceeding. For missing IDs use web_search with the title.", {
+    source_id: { ...text, description: "Exact libraryID:attachmentKey from search or list_sources" }, identifier: text,
   }, ["source_id"]),
-  definition("change_zotero_library", "Plan, apply, list or undo reversible collection/tag/note or PDF parent changes. For standalone PDFs use exact actions returned by resolve_pdf_parent (including candidate_id), in a separate PDF batch. No arbitrary code, file moves, arbitrary item deletion or cross-library moves. Changes use exact library-qualified keys; approval and edit scope are enforced by the harness. Use apply directly for an authorized batch: review mode shows the concrete preview before any writes, so a separate preview call is optional. Batch related changes together. Collection move removes only from_collection_key and preserves other memberships. delete_empty_collection deletes only collections with no items or child collections (including trash); moving all contents out and deleting the empty shell can share one batch. Undo restores the original collection key, name and parent. Collection changes reload the local tree after commit; do not move collections out/back merely to refresh the view. New notes require a bibliographic parent; update_note requires expected_revision from read_zotero_notes. Use operation_id to reuse a receipt across calls; change_id from preview/applied results can be applied or undone directly.", {
-    mode: { type: "string", enum: ["preview", "apply", "list", "undo"], default: "apply" }, operation_id: text, change_id: text,
+  definition("change_zotero_library", "Manage reversible tags, collections, notes and PDF parents. mode=access reports effective write scope. Apply directly with a stable operation_id or submit a saved change_id. For pending_review, check status by change_id after review in Zotero. Never replay an uncertain write. List returns paged receipts. Use detail=full for differences. Use exact resolve_pdf_parent actions in separate batches. update_note needs expected_revision. No arbitrary deletion or file moves.", {
+    mode: { type: "string", enum: ["access", "preview", "apply", "status", "list", "undo"], default: "apply" }, operation_id: text, change_id: text,
+    ...searchPageProperties,
     actions: { type: "array", items: { type: "object", additionalProperties: false, properties: {
       action: { type: "string", enum: ["add_to_collection", "remove_from_collection", "move_to_collection", "add_tags", "remove_tags", "rename_tag", "create_collection", "update_collection", "delete_empty_collection", "create_note", "update_note", "create_pdf_parent", "attach_pdf_to_parent"] },
       library_id: integer, item_keys: { type: "array", items: text }, collection_key: text, from_collection_key: text,
@@ -120,7 +128,7 @@ export function getAllToolDefinitions(): Tool[] {
       type: "function",
       function: {
         name: "read_tool_result",
-        description: "Read exact text from a stored tool result in this session. Use result_id from a paged result or checkpoint. Offsets are zero-based characters, end-exclusive. Follow next_start until the needed content is inspected. Page size adapts to working-context capacity; there is no cumulative read allowance.",
+        description: "Read exact text from a stored tool result in this session. Use result_id from a paged result or checkpoint. Offsets are zero-based UTF-16 units, end-exclusive. MCP returns JSON ranges within the external byte limit. Follow next_start until the needed content is inspected. Every read is bounded by the configured tool output limit (default 8000 locally estimated tokens), even when max_chars is large or omitted. There is no cumulative reading limit. Do not repeat the original action to retrieve its outcome.",
         parameters: { type: "object", additionalProperties: false, properties: {
           result_id: { type: "string" },
           start: { type: "integer", minimum: 0, description: "Start offset; default 0." },
@@ -153,7 +161,7 @@ export function getAllToolDefinitions(): Tool[] {
         name: "list_sources",
         description:
           "List the PDF and image sources available in this turn. " +
-          "Call this first to understand what documents are available before reading them.",
+          "MCP lists pinned and temporary sources. If you have a source_id, read it directly.",
         parameters: {
           type: "object", additionalProperties: false,
           properties: {},
@@ -167,13 +175,16 @@ export function getAllToolDefinitions(): Tool[] {
         name: "search_zotero_library",
         description:
           "Search the user's Zotero library metadata for relevant papers/items. " +
-          "This is read-only and returns compact metadata plus PDF/session status. " +
+          "This is read-only and returns compact metadata, matched fields and original excerpts, plus PDF/session status. Matching uses complete fields. External results default to 10 records and native to 20. Follow next_cursor with identical query/filter arguments for all matches. Use search_field=author for author names, and explicit match_mode when needed; all/broad preserves general discovery. " +
           "Use this when the user asks to find papers or when no session sources are available.",
         parameters: {
           type: "object", additionalProperties: false,
           properties: {
             query: { type: "string", description: "Title, author, keyword, tag, or abstract text to search for" },
-            max_results: { type: "integer", description: "Optional cap on the number of matching items. Omit to return all matches." },
+            ...searchPageProperties,
+            search_field: { type: "string", enum: ["all", "author", "title", "abstract", "tag", "identifier"], default: "all" },
+            match_mode: { type: "string", enum: ["broad", "all_terms", "phrase", "exact"], default: "broad" },
+            max_results: { ...integer, description: "Legacy page-size alias. Limits this page, not the searchable result set; remaining matches have next_cursor." },
             year_from: { type: "integer", description: "Earliest publication year to include" },
             year_to: { type: "integer", description: "Latest publication year to include" },
             item_type: { type: "string", description: "Zotero item type filter, e.g. journalArticle, preprint, book" },
@@ -195,10 +206,11 @@ export function getAllToolDefinitions(): Tool[] {
           type: "object", additionalProperties: false,
           properties: {
             query: { type: "string", description: "Optional text remembered from a highlight/comment, tag, paper title, author, or year. Omit to list annotations." },
+            ...searchPageProperties,
             item_key: { type: "string", description: "Optional bibliographic item, attachment, or annotation key to restrict results" },
             library_id: { type: "integer", description: "Optional Zotero library ID, useful when keys may be ambiguous across libraries" },
             annotation_type: { type: "string", description: "Optional type filter, e.g. highlight, underline, note, image, ink, or text" },
-            max_results: { type: "integer", description: "Optional cap on the number of annotations. Omit to return all matching annotations." },
+            max_results: { ...integer, description: "Legacy page-size alias. Remaining annotations have next_cursor." },
           },
           required: [],
         },
@@ -230,7 +242,8 @@ export function getAllToolDefinitions(): Tool[] {
           type: "object", additionalProperties: false,
           properties: {
             query: { type: "string", description: "Optional collection name filter" },
-            max_results: { type: "integer", description: "Optional cap on the number of collections. Omit to return all collections." },
+            ...searchPageProperties,
+            max_results: { ...integer, description: "Legacy page-size alias. Remaining collections have next_cursor." },
           },
           required: [],
         },
@@ -241,16 +254,16 @@ export function getAllToolDefinitions(): Tool[] {
       function: {
         name: "list_collection_items",
         description:
-          "List Zotero items in a collection by collection key. Read-only. Defaults to detail=brief: item identities, titles, creators, years, tags, collections and PDF/session status, with abstract availability but no abstract bodies. Use detail=full to include complete abstracts for every returned item, or get_zotero_item for selected items. All matching items are returned unless max_results is explicitly supplied.",
+          "List Zotero items in a collection by collection key. Read-only. Defaults to detail=brief: item identities, titles, creators, years and PDF/session status, with abstract availability. Use detail=full for full record fields or get_zotero_item for selected items. Default 10 records for MCP or 20 native, also bounded by the configured token limit. Follow next_cursor with the same filters for every matching item.",
         parameters: {
           type: "object", additionalProperties: false,
           properties: {
+            standalone_pdfs_only: { type: "boolean", description: "Only PDFs without a parent. Use the exact source_id for resolve_pdf_parent." },
             collection_key: { type: "string", description: "Zotero collection key" },
+            ...searchPageProperties,
             library_id: { type: "integer", description: "Zotero library ID from list_zotero_collections" },
-            detail: { type: "string", enum: ["brief", "full"], default: "brief", description: "brief omits abstract bodies and reports their availability; full includes complete abstracts without truncation." },
-            max_results: { type: "integer", description: "Optional cap on the number of items. Omit to return all matching items." },
+            max_results: { ...integer, description: "Legacy page-size alias. Remaining items have next_cursor." },
             has_pdf: { type: "boolean", description: "If true, only return items with PDFs; if false, only without PDFs" },
-            standalone_pdfs_only: { type: "boolean", description: "Only PDFs without a parent. Add these exact attachment keys to the session before resolve_pdf_parent." },
           },
           required: ["collection_key"],
         },
@@ -275,7 +288,7 @@ export function getAllToolDefinitions(): Tool[] {
         name: "add_zotero_item_to_session",
         description:
           "Add a Zotero item's PDF or image attachment to the current ChatPDF session. PDF pages and images are ready to inspect directly. " +
-          "This is a lightweight reversible action; use it when a Zotero item is relevant to the user's task.",
+          "Optional for MCP. Use to pin a source in the current connection.",
         parameters: {
           type: "object", additionalProperties: false,
           properties: {
@@ -324,7 +337,17 @@ export function getAllToolDefinitions(): Tool[] {
     });
   }
 
-  return [...tools, ...RESEARCH_TOOLS, ...PLUGIN_SOURCE_TOOLS, ...VISUAL_TOOLS, ...HISTORY_TOOLS];
+  return [...tools, ...RESEARCH_TOOLS, ...PLUGIN_SOURCE_TOOLS, ...VISUAL_TOOLS, ...HISTORY_TOOLS].map(tool => {
+    const fn = tool.function;
+    if (!sourceTools.has(fn.name)) return tool;
+    const parameters = fn.parameters as { properties: Record<string, unknown>; required?: string[] };
+    return { ...tool, function: { ...fn, parameters: { ...parameters,
+      properties: { ...parameters.properties,
+        source_id: { ...text, description: "Supply this libraryID:attachmentKey or one legacy alias. MCP reads directly. Native chat requires an in-scope source." },
+        key: { ...text, description: "Legacy alias for source_id" }, pdf_key: { ...text, description: "Legacy attachment alias" } },
+      required: (parameters.required || []).filter(key => key !== "key" && key !== "source_id"),
+    } } };
+  });
 }
 
 const historyFilters = {
@@ -360,10 +383,11 @@ const visualInput = {
   citations: { type: "array", items: { type: "object", additionalProperties: false, properties: { source_id: text, page: positive, label: text }, required: ["source_id", "page"] } },
 };
 const visualHelp = "Draw a static image, displayed directly in chat. Use SVG for geometric diagrams, Mermaid for flows, or TikZ for typeset mathematics. Source is complete text (1–256000 characters). SVG: standalone SVG with shapes/text/defs, no scripts, foreignObject, images, external URLs or CSS blocks; inline presentation styles are supported. Mermaid: diagram only, no frontmatter/config directives; max 1000 edges. TikZ: a tikzpicture using preloaded TikZ, without external packages/files/network; compilation limit 60 seconds. No HTML, JavaScript, animation, controls or interactive scenes are supported. Citation page numbers are 1-based original PDF pages and must be in the turn sources. Mark invented examples illustrative; paper-data requires citations. Describe assumptions in description. Use inspect_visual(preview=true) to check the rendered image when vision is supported, then explain it in the answer. Rendering success does not establish scientific correctness. No image-generation service is used.";
+const visualEmbeddingHelp = " In native ChatPDF, copy the returned embed_markdown unchanged into its own paragraph in the final answer, separated by blank lines, where the image supports the explanation. It pins an exact version; do not invent references or put them in code. External MCP hosts receive PNG content and should use their own image display mechanism; this marker is native-only.";
 const VISUAL_TOOLS: Tool[] = [
-  definition("create_visual", visualHelp, visualInput, ["title", "kind", "source", "description", "data_mode", "citations"]),
-  definition("update_visual", "Replace a visual with an immutable new version. Supply the full replacement and expected_version from read_visual; conflicts require rereading. Failed rendering leaves the previous version intact. Old messages retain their referenced version. " + visualHelp, { id: text, expected_version: positive, ...visualInput }, ["id", "expected_version", "title", "kind", "source", "description", "data_mode", "citations"]),
-  definition("read_visual", "List current visuals when id is omitted; with id, read one immutable image version. version defaults to latest. include_source defaults false; true returns the complete source without truncation. Use before revising an existing image.", { id: text, version: positive, include_source: { type: "boolean" } }),
+  definition("create_visual", visualHelp + visualEmbeddingHelp, visualInput, ["title", "kind", "source", "description", "data_mode", "citations"]),
+  definition("update_visual", "Replace a visual with an immutable new version. Supply the full replacement and expected_version from read_visual; conflicts require rereading. Failed rendering leaves the previous version intact. Old messages retain their referenced version. " + visualHelp + visualEmbeddingHelp, { id: text, expected_version: positive, ...visualInput }, ["id", "expected_version", "title", "kind", "source", "description", "data_mode", "citations"]),
+  definition("read_visual", "List current visuals when id is omitted; with id, read one immutable image version. version defaults to latest. include_source defaults false; true returns the complete source without truncation. Use before revising an existing image. To embed a listed or earlier image, read its id and version in the current turn first." + visualEmbeddingHelp, { id: text, version: positive, include_source: { type: "boolean" } }),
   definition("inspect_visual", "Render a saved static image and return diagnostics. Earlier interactive visuals are available only as saved image snapshots. preview=true additionally delivers the actual PNG to a vision-capable model; default false. This is a rendering check, not verification of scientific claims. Source scope is enforced again after rendering.", { id: text, version: positive, preview: { type: "boolean" } }, ["id"]),
 ];
 

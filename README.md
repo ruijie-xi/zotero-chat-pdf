@@ -96,9 +96,11 @@ To pinpoint a passage, the assistant can use `locate_pdf_content` with a phrase,
 
 ## Local MCP integration
 
-ChatPDF's native agent and the companion [Zotero MCP](https://github.com/ruijie-xi/zotero-mcp) share one tool registry and executor inside Zotero. All 25 tools are enabled by default. **Settings → Available tools** controls each tool for both callers; disabled tools disappear from discovery and stale calls are rejected. Library writes still follow the chat window's permissions and trusted batch review.
+ChatPDF and [Zotero MCP](https://github.com/ruijie-xi/zotero-mcp) share one registry and executor in Zotero. Global switches in **Settings → Available tools** apply to both. Upgrade the companion to 0.1.1 and reconnect any standard MCP host over stdio or local Streamable HTTP.
 
-The companion MCP server forwards discovery, arguments and text/images through `POST /chatpdf/v2` (exact protocol 2). It does not read Zotero databases, conversion caches or implement another search path. PDF page images are returned as MCP image content. Each MCP session has its own document sources and result history; use `add_zotero_item_to_session` before document reads.
+Search results default to ten records with a continuation cursor. Pass a returned `source_id` directly to the reading tool. Pinning with `add_zotero_item_to_session` is optional. Long text has a stable result ID and a continuation offset. Original pages remain MCP images.
+
+Under **Settings → ChatPDF → External MCP clients**, pair each trusted server with a fixed library, collection tree or item selection. Set `ZOTERO_MCP_TOKEN` in that server's environment. Use distinct credentials for independent permissions. Choose **Require pairing** to restrict access to these clients. Unpaired writes require user review by default. A `pending_review` receipt can be checked with `change_zotero_library` in `status` mode.
 
 Both repositories must use matching protocol 2 builds. Old v1 bridges and the former conversion/document MCP tool names are unsupported. Restart an external client to refresh tools cached by the host. This outbound integration does not make ChatPDF a client for arbitrary third-party MCP servers. See [Shared tools](docs/shared-tools.md) and [Project status](docs/project-status.md).
 

@@ -131,6 +131,24 @@ describe("output limit recovery", () => {
 });
 
 describe("automatic context compaction", () => {
+  it("bounds four parallel results together, preserving exact result bodies and delivery ranges", async () => {
+    const { session, messages } = setup();
+    const batch = call("read-0");
+    for (let i = 1; i < 4; i++) batch.tool_calls.push(call(`read-${i}`).tool_calls[0]);
+    model.mockResolvedValueOnce(batch).mockResolvedValueOnce({ content: "done" });
+    execute.mockResolvedValue("evidence ".repeat(10000));
+    await runAgentLoop(messages, tools, session);
+    const results = model.mock.calls[1][0].filter(message => message.role === "tool");
+    expect(results).toHaveLength(4);
+    expect(results.reduce((sum, message) => sum + String(message.content).length, 0)).toBeLessThanOrEqual(16000);
+    for (const result of session.getAgentContext()!.data.results) {
+      expect(result.content.length).toBe(90000);
+      expect(result.ranges?.[0][0]).toBe(0);
+      expect(result.ranges?.[0][1]).toBeLessThan(4000);
+      expect(result.delivered).not.toBe(true);
+    }
+    expect(execute).toHaveBeenCalledTimes(4);
+  });
   it("keeps nested provider signatures in the archive without replaying them after a prefix rewrite", async () => {
     const user = { role: "user" as const, content: "Continue the task" };
     const context = AgentContext.create([{ role: "system", content: "policy" }, user,
@@ -155,6 +173,59 @@ describe("automatic context compaction", () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it("accepts a complete 5425-token checkpoint above the soft target when the resumed request fits", async () => {
+    const context = AgentContext.create([{ role: "system", content: "policy" }, { role: "user", content: "x".repeat(50_000) }], "model", 1);
+    const original = context.toJSON();
+    const summary = "s".repeat(5425);
+    model.mockResolvedValueOnce({ content: summary, finishReason: "stop" });
+    await compactAgentContext(context, tools, { role: "user", content: "continue" }, budget(100_000), vi.fn());
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(model.mock.calls[0][6]).toMatchObject({ maxTokens: 32768, toolChoice: "none" });
+    expect(context.data.checkpoints[0].summary).toBe(summary);
+    expect(context.data.events.slice(0, original.events.length)).toEqual(original.events);
+    expect(budget(100_000).count(context.messages, tools)).toBeLessThan(100_000 * 0.55);
+  });
+
+  it("retries a checkpoint that leaves too little capacity without increasing output or losing receipts", async () => {
+    const context = AgentContext.create([{ role: "system", content: "policy" }, { role: "user", content: "x".repeat(18_000) }], "model", 1);
+    context.storeResult("saved once", "mutate", []).mutating = true;
+    const usage = vi.fn();
+    const summary = "Action saved once; inspect result-1 before continuing.";
+    model.mockResolvedValueOnce({ content: "s".repeat(14000), finishReason: "stop", usage: { completion_tokens: 14000 } })
+      .mockResolvedValueOnce({ content: summary, finishReason: "stop", usage: { completion_tokens: 20 } });
+    await compactAgentContext(context, tools, { role: "user", content: "continue" }, budget(25_000), usage);
+    expect(model.mock.calls.map(args => args[6]?.maxTokens)).toEqual([32768, 32768]);
+    const [first, second] = model.mock.calls.map(args => args[0]);
+    expect(second.slice(0, -1)).toEqual(first.slice(0, -1));
+    expect(second.at(-1)?.content).toContain("previous checkpoint used 14000 tokens");
+    expect(context.data.checkpoints[0]).toMatchObject({ summary, usage: { completion_tokens: 14020 } });
+    expect(context.messages[1].content).toContain("receipt=result-1");
+    expect(context.data.results[0].content).toBe("saved once");
+    expect(usage).toHaveBeenCalledTimes(2);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("bounds oversized checkpoint retries and preserves the complete original working state", async () => {
+    const context = AgentContext.create([{ role: "system", content: "policy" }, { role: "user", content: "x".repeat(18_000) }], "model", 1);
+    context.storeResult("exact evidence", "read_pdf_text", []);
+    const original = context.toJSON();
+    model.mockResolvedValue({ content: "s".repeat(14000), finishReason: "stop" });
+    await expect(compactAgentContext(context, tools, { role: "user", content: "continue" }, budget(25_000), vi.fn())).rejects.toThrow("after three attempts");
+    expect(model).toHaveBeenCalledTimes(3);
+    expect(context.toJSON()).toMatchObject(original);
+    expect(context.data.requests).toHaveLength(3);
+  });
+
+  it("honors source validation before retrying an oversized checkpoint", async () => {
+    const context = AgentContext.create([{ role: "system", content: "policy" }, { role: "user", content: "x".repeat(18_000) }], "model", 1);
+    const original = context.toJSON();
+    const validate = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error("Source removed"); });
+    model.mockResolvedValue({ content: "s".repeat(14000), finishReason: "stop" });
+    await expect(compactAgentContext(context, tools, { role: "user", content: "continue" }, budget(25_000), vi.fn(), undefined, false, undefined, validate)).rejects.toThrow("Source removed");
+    expect(model).toHaveBeenCalledTimes(1);
+    expect(context.toJSON()).toMatchObject(original);
+  });
+
   it("stops an exhausted checkpoint at model capacity and keeps the original context intact", async () => {
     const context = AgentContext.create([{ role: "system", content: "policy" }, { role: "user", content: "x".repeat(50_000) }], "model", 1);
     const before = context.toJSON();
@@ -172,9 +243,9 @@ describe("automatic context compaction", () => {
     let mainCalls = 0;
     model.mockImplementation(async (...args) => {
       requests.push(args);
-      if (String(args[0].at(-1)?.content).startsWith(COMPACT_PROMPT)) return { content: "Completed previous reads; continue remaining work.", usage: { prompt_tokens: 30, total_tokens: 30 } };
+      if (String(args[0].at(-1)?.content).startsWith(COMPACT_PROMPT)) return { content: "Completed previous reads; continue remaining work. ".repeat(110), usage: { prompt_tokens: 30, total_tokens: 30 } };
       mainCalls++;
-      return mainCalls <= 7 ? call(String(mainCalls), "read_pdf_text", { part: mainCalls }) : { content: "All three sources completed", usage: { prompt_tokens: 10, total_tokens: 10 } };
+      return mainCalls <= 7 ? { ...call(String(mainCalls), "read_pdf_text", { part: mainCalls }), content: "n".repeat(70000) } : { content: "All three sources completed", usage: { prompt_tokens: 10, total_tokens: 10 } };
     });
     execute.mockImplementation(async (_name, args) => String(args.part).repeat(68_000));
     const result = await runAgentLoop(messages, tools, session);
@@ -191,14 +262,18 @@ describe("automatic context compaction", () => {
     expect(session.getAgentContext()!.data.results.reduce((n, r) => n + r.content.length, 0)).toBe(7 * 68_000);
   });
 
-  it("delivers an 80472-character result whole when it fits", async () => {
+  it("pages an 80472-character result before it fills a large model window", async () => {
     const { session, messages } = setup();
     model.mockResolvedValueOnce({ ...call("read"), content: "Read this evidence first." }).mockResolvedValueOnce({ content: "done" });
     execute.mockResolvedValue("x".repeat(80_472));
     const result = await runAgentLoop(messages, tools, session);
-    expect(result.iterations[0].toolCalls[0].contextDelivery).toBe("complete");
+    expect(result.iterations[0].toolCalls[0].contextDelivery).toBe("paged");
     expect(result.iterations[0].content).toBe("Read this evidence first.");
-    expect(model.mock.calls[1][0].find(message => message.role === "tool")?.content).toBe("x".repeat(80_472));
+    const delivered = String(model.mock.calls[1][0].find(message => message.role === "tool")?.content);
+    expect(delivered.length).toBeLessThanOrEqual(8000);
+    expect(delivered).toContain("next_start=");
+    expect(session.getAgentContext()!.data.results[0].content.length).toBe(80_472);
+    expect(session.getAgentContext()!.data.checkpoints).toHaveLength(0);
   });
 
   it("pages a result larger than a fresh context without blocking the next read", async () => {

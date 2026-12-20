@@ -7,11 +7,25 @@ export function textMatches(text: string, query: string, snippetChars: number): 
   const matches: { offset: number; text: string }[] = [];
   let at = 0;
   while ((at = lower.indexOf(needle, at)) !== -1) {
-    const start = Math.max(0, at - Math.floor(Math.max(0, snippetChars - needle.length) / 2));
-    const end = Math.min(text.length, Math.max(at + needle.length, start + snippetChars));
+    let start = Math.max(0, at - Math.floor(Math.max(0, snippetChars - needle.length) / 2));
+    let end = Math.min(text.length, Math.max(at + needle.length, start + snippetChars));
     const previous = matches[matches.length - 1];
-    if (!previous || start > previous.offset + previous.text.length) matches.push({ offset: start, text: text.slice(start, end) });
-    else previous.text = text.slice(previous.offset, Math.max(previous.offset + previous.text.length, end));
+    const previousEnd = previous ? previous.offset + previous.text.length : 0;
+    if (previous && at + needle.length <= previousEnd) { at += needle.length; continue; }
+    if (previous && start <= previousEnd && end - previous.offset <= Math.max(snippetChars, needle.length)) {
+      previous.text = text.slice(previous.offset, Math.max(previousEnd, end));
+    } else {
+      // End one passage before a boundary-crossing match, then keep that match whole.
+      // Every occurrence remains covered once; dense hits no longer grow one unbounded passage.
+      if (previous && start < previousEnd) {
+        start = Math.min(previousEnd, at);
+        if (start < previousEnd) previous.text = text.slice(previous.offset, start);
+        end = Math.min(text.length, Math.max(at + needle.length, start + snippetChars));
+      }
+      if (start > 0 && /[\uDC00-\uDFFF]/.test(text[start])) start--;
+      if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end])) end++;
+      matches.push({ offset: start, text: text.slice(start, end) });
+    }
     at += needle.length;
   }
   return matches;

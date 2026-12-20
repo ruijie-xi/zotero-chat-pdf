@@ -25,6 +25,8 @@ export interface ZoteroItemSummary {
   collections: string[];
   hasPdf: boolean;
   pdfKey?: string;
+  pdfKeys?: string[];
+  doi?: string;
   parentKey?: string;
 }
 
@@ -272,6 +274,9 @@ export function summarizeZoteroItem(item: Zotero.Item): ZoteroItemSummary {
   const source = parent || item;
   const pdf = getPdfAttachment(item) || (parent ? getPdfAttachment(parent) : null);
   const abstractNote = String(source.getField("abstractNote") || "");
+  const pdfKeys = item.isRegularItem?.()
+    ? item.getAttachments().map(id => Zotero.Items.get(id)).filter(a => a?.isPDFAttachment?.() && !a.deleted).map(a => a.key)
+    : pdf ? [pdf.key] : [];
 
   return {
     key: source.key || item.key,
@@ -284,7 +289,7 @@ export function summarizeZoteroItem(item: Zotero.Item): ZoteroItemSummary {
     tags: getItemTags(source),
     collections: getItemCollectionNames(source),
     hasPdf: !!pdf,
-    pdfKey: pdf?.key,
+    pdfKey: pdf?.key, pdfKeys, doi: String(source.getField("DOI") || "") || undefined,
     parentKey: parent?.key,
   };
 }

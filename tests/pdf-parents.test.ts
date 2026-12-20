@@ -1,3 +1,5 @@
+import { webcrypto } from "node:crypto";
+import { resolveDocument } from "../src/modules/document-access";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatSession } from "../src/modules/chat-session";
 import { executeTool, getToolMetadata, toolResultSourceIds, type ToolExecutionContext } from "../src/modules/tools";
@@ -214,5 +216,49 @@ describe("scoped PDF parent workflow", () => {
     translate.mockImplementationOnce(async () => { abort.abort(); return [fields]; });
     await expect(lookup()).rejects.toMatchObject({ name: "AbortError" });
     expect(records.size).toBe(1);
+  });
+});
+
+describe("MCP direct source access", () => {
+  function external(allowUnverified: boolean) {
+    Object.defineProperty(window.crypto, "subtle", { configurable: true, value: webcrypto.subtle });
+    context.session = new ChatSession();
+    context.turnScope = new Set();
+    context.external = { access: context.libraryAccess!, principal: "test-client", pinned: new Set(), assertCurrent() {},
+      client: { id: "test-client", name: "client", digest: "", access: context.libraryAccess!, allowUnverified, disabled: [] } };
+    Object.assign(Zotero.Libraries, { getAll: () => [{ libraryID: 1 }] });
+  }
+  it("reuses the temporary source for candidate binding, preauthorizes only the explicit title exception and undoes", async () => {
+    external(false);
+    page = "Unconfirmed title\nDOI: " + DOI;
+    const result = parse(await executeTool("resolve_pdf_parent", { pdf_key: pdf.key }, context));
+    expect(result.status).toBe("candidate");
+    const id = "1:" + pdf.key;
+    const source = context.session.getSource(id);
+    expect(context.turnScope.has(id)).toBe(true);
+    expect(parse(await executeTool("list_sources", {}, context)).sources[0]).toMatchObject({ source_id: id, pinned: false });
+    await resolveDocument(id, context);
+    expect(context.session.getSource(id)).toBe(source);
+    const preview = parse(await change({ mode: "preview", actions: [result.action] }));
+    expect(preview).toMatchObject({ can_apply: false, review_required: true, reason: "Title not verified on PDF page 1" });
+    expect(preview.review_items).toHaveLength(1);
+    context.external!.client!.allowUnverified = true;
+    expect(parse(await change({ mode: "apply", change_id: preview.change_id })).status).toBe("applied");
+    expect(pdf.parentItem).toBeDefined();
+    expect(parse(await change({ mode: "undo", change_id: preview.change_id })).status).toBe("undone");
+    expect(pdf.parentItem).toBeUndefined();
+  });
+  it("rejects conflicting aliases, wrong libraries, ambiguity and native reads outside the turn", async () => {
+    context.turnScope.clear();
+    expect(await lookup()).toContain("outside");
+    external(true);
+    expect(await executeTool("get_document_status", { source_id: "1:"+pdf.key, key: "other" }, context)).toContain("Conflicting");
+    await expect(resolveDocument("2:"+pdf.key, context)).rejects.toThrow("Unknown");
+    const parent = new Item(fields); await parent.save(); pdf.parentKey = parent.key;
+    expect(await resolveDocument(parent.key, context)).toBe("1:"+pdf.key);
+    const second = new Item({ itemType: "attachment" }); second.parentKey = parent.key; await second.save();
+    await expect(resolveDocument(parent.key, context)).rejects.toThrow("1:"+pdf.key+", 1:"+second.key);
+    pdf.deleted = true;
+    await expect(resolveDocument("1:"+pdf.key, context)).rejects.toThrow("trashed");
   });
 });

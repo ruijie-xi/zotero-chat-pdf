@@ -358,7 +358,7 @@ export async function chatWithTools(
   signal?: AbortSignal,
   /** Use non-streaming mode. Returns rawMessage for provider-specific field preservation. */
   nonStreaming?: boolean,
-  requestOptions?: { maxTokens?: number; settings?: LLMSettings; purpose?: "pdf-transcription" },
+  requestOptions?: { maxTokens?: number; settings?: LLMSettings; purpose?: "pdf-transcription"; toolChoice?: "none" },
 ): Promise<ChatResult> {
   const settings = requestOptions?.settings || getLLMSettings();
 
@@ -383,6 +383,7 @@ export async function chatWithTools(
     body.extra_body = { google: { thinking_config: { include_thoughts: true } } };
   }
 
+  if (requestOptions?.toolChoice && Array.isArray(body.tools) && body.tools.length) body.tool_choice = requestOptions.toolChoice;
   return withLLMTransport(url, settings.model, signal, attempt =>
     requestChatCompletion(url, settings, body, messages, streaming, gemini, attempt, onStream, onThinking, signal));
 }
